@@ -1,6 +1,7 @@
 import { Metadata } from "next";
 
 import { getAllSummaries } from "@/content/puzzleSummaries";
+import { formatDateInTimeZone } from "@/lib/coach/coachQuota";
 import type { ViewerPlan } from "@/lib/entitlements";
 import { resolveViewerPlan } from "@/lib/entitlementsServer";
 import { localePath } from "@/lib/i18n/localePath";
@@ -48,61 +49,60 @@ export default async function ReviewPage() {
         summaries={summaries}
         viewerPlan={reviewState.viewerPlan}
         srsItems={reviewState.srsItems}
+        reviewDay={reviewState.reviewDay}
+        timeZone={reviewState.timeZone}
         freeLimit={FREE_REVIEW_LIMIT}
       />
     </div>
   );
 }
 
-async function getReviewState(
-  summaries: PuzzleSummary[],
-): Promise<{ viewerPlan: ViewerPlan; srsItems: ReviewSrsItem[] }> {
-  let viewerPlan: ViewerPlan = "guest";
+async function getReviewState(summaries: PuzzleSummary[]): Promise<{
+  viewerPlan: ViewerPlan;
+  srsItems: ReviewSrsItem[];
+  reviewDay?: string;
+  timeZone?: string;
+}> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+    error: userErr,
+  } = await supabase.auth.getUser();
 
-  try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-      error: userErr,
-    } = await supabase.auth.getUser();
-
-    if (userErr && !isAuthSessionMissingError(userErr)) {
-      console.error("[review] failed to fetch user", userErr.message);
-    }
-    if (!user) return { viewerPlan, srsItems: [] };
-
-    const [{ data: subscription, error: subErr }, { data: profile, error: profileErr }] =
-      await Promise.all([
-        supabase
-          .from("subscriptions")
-          .select("status, current_period_end")
-          .eq("user_id", user.id)
-          .maybeSingle(),
-        supabase.from("profiles").select("timezone").eq("user_id", user.id).maybeSingle(),
-      ]);
-
-    if (subErr) console.error("[review] failed to read subscription", subErr.message);
-    if (profileErr) console.error("[review] failed to read profile", profileErr.message);
-
-    viewerPlan = await resolveViewerPlan({
-      user,
-      subscriptionStatus: subscription?.status ?? null,
-      subscriptionCurrentPeriodEnd: subscription?.current_period_end ?? null,
-      email: user.email,
-    });
-    if (viewerPlan !== "pro") return { viewerPlan, srsItems: [] };
-
-    const timeZone = sanitizeTimeZone(profile?.timezone);
-    const srsItems = await syncAndReadDueSrsItems({
-      supabase,
-      userId: user.id,
-      summaries,
-      timeZone,
-      now: new Date(),
-    });
-    return { viewerPlan, srsItems };
-  } catch (error) {
-    console.error("[review] failed to load review state", error);
-    return { viewerPlan, srsItems: [] };
+  if (userErr && !isAuthSessionMissingError(userErr)) {
+    throw new Error("[review] failed to fetch user");
   }
+  if (!user) return { viewerPlan: "guest", srsItems: [] };
+
+  const [{ data: subscription, error: subErr }, { data: profile, error: profileErr }] =
+    await Promise.all([
+      supabase
+        .from("subscriptions")
+        .select("status, current_period_end")
+        .eq("user_id", user.id)
+        .maybeSingle(),
+      supabase.from("profiles").select("timezone").eq("user_id", user.id).maybeSingle(),
+    ]);
+
+  if (subErr) console.error("[review] failed to read subscription", subErr.message);
+  if (profileErr) console.error("[review] failed to read profile", profileErr.message);
+
+  const viewerPlan = await resolveViewerPlan({
+    user,
+    subscriptionStatus: subscription?.status ?? null,
+    subscriptionCurrentPeriodEnd: subscription?.current_period_end ?? null,
+    email: user.email,
+  });
+  if (viewerPlan !== "pro") return { viewerPlan, srsItems: [] };
+
+  const timeZone = sanitizeTimeZone(profile?.timezone);
+  const now = new Date();
+  const srsItems = await syncAndReadDueSrsItems({
+    supabase,
+    userId: user.id,
+    summaries,
+    timeZone,
+    now,
+  });
+  return { viewerPlan, srsItems, timeZone, reviewDay: formatDateInTimeZone(now, timeZone) };
 }

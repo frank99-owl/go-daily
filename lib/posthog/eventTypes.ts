@@ -1,4 +1,5 @@
 import type { CoachErrorCode } from "@/lib/coach/coachErrorCodes";
+import type { PuzzleEntryChannel } from "@/lib/posthog/puzzleEntry";
 import type { GuardRejectionCode } from "@/lib/promptGuardCodes";
 import type { OnboardingLevel } from "@/lib/puzzle/onboardingLevels";
 import type { Locale, PuzzleTag, CoachContentTier } from "@/types";
@@ -18,7 +19,8 @@ export type AnalyticsSource =
   | "upsell"
   | "account";
 export type AnalyticsResult = "correct" | "wrong";
-export type RecommendationType = "same-level" | "same-topic" | "step-up" | "review" | "srs";
+export type RecommendationType =
+  "same-level" | "same-topic" | "weak-topic" | "step-down" | "step-up" | "review" | "srs";
 export type CoachQuotaAnalyticsState = "available" | "near-limit" | "unavailable" | "unknown";
 
 export const ANALYTICS_EVENT_NAMES = [
@@ -68,6 +70,7 @@ export type EventMap = {
   result_signup_prompt_view: { locale: Locale; source: "result" | "onboarding_result" };
   review_saved_prompt_clicked: { locale: Locale; source: "result" | "onboarding_result" };
   puzzle_started: {
+    entryChannel?: PuzzleEntryChannel;
     locale: Locale;
     source: "today" | "library" | "random" | "retry" | "onboarding";
     tag: PuzzleTag;
@@ -75,6 +78,7 @@ export type EventMap = {
     contentTier: CoachContentTier;
   };
   puzzle_solved: {
+    entryChannel?: PuzzleEntryChannel;
     locale: Locale;
     result: AnalyticsResult;
     durationMs: number;

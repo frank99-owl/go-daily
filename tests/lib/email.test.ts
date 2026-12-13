@@ -154,19 +154,20 @@ describe("sendWelcomeEmail — failure paths", () => {
 });
 
 describe("sendPaymentFailedEmail", () => {
-  it("uses portalUrl as CTA (not /today)", async () => {
+  it("links only to the localized account page", async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: "em_y" }));
     globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
 
     await sendPaymentFailedEmail({
       to: "a@b.com",
       locale: "ja",
-      portalUrl: "https://billing.stripe.com/p/session_xyz",
     });
 
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(body.subject).toBe("go-daily のお支払いに失敗しました");
-    expect(body.html).toContain("https://billing.stripe.com/p/session_xyz");
+    expect(body.html).toContain("https://go-daily.app/ja/account");
+    expect(body.text).toContain("https://go-daily.app/ja/account");
+    expect(JSON.stringify(body)).not.toContain("billing.stripe.com");
     expect(body.html).not.toContain("/ja/today");
   });
 });

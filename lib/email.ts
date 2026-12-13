@@ -385,19 +385,17 @@ export async function sendWelcomeEmail({
 export async function sendPaymentFailedEmail({
   to,
   locale,
-  portalUrl,
   unsubscribeToken,
 }: {
   to: string | null | undefined;
   locale: Locale;
-  portalUrl: string;
   unsubscribeToken?: string | null;
 }): Promise<EmailSendResult> {
   const copy = PAYMENT_FAILED_COPY[locale];
   const unsubscribe = unsubscribeUrl(unsubscribeToken);
   const { html, text } = renderEmail({
     copy,
-    ctaUrl: portalUrl,
+    ctaUrl: absoluteUrl(localePath(locale, "/account")),
     unsubscribe,
   });
 

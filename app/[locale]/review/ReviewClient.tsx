@@ -1,112 +1,75 @@
 "use client";
 
+import { ArrowRight } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { LocalizedLink } from "@/components/LocalizedLink";
-import { PuzzleStatusBadge } from "@/components/PuzzleStatusBadge";
+import { todayLocalKey } from "@/lib/dateUtils";
 import type { ViewerPlan } from "@/lib/entitlements";
 import { useLocale } from "@/lib/i18n/i18n";
 import { localized } from "@/lib/i18n/localized";
 import { track } from "@/lib/posthog/events";
-import { getStatusFor, lastAttemptMsMap } from "@/lib/puzzle/puzzleStatus";
+import { buildReviewQueue, type ReviewListItem } from "@/lib/puzzle/reviewQueue";
 import type { ReviewSrsItem } from "@/lib/puzzle/reviewSrs";
-import { getTrainingInsights, type TrainingInsights } from "@/lib/puzzle/trainingInsights";
 import { loadAttempts } from "@/lib/storage/storage";
-import { BOARD_SIZE_LABELS } from "@/types";
 import type { AttemptRecord, PuzzleSummary, PuzzleTag } from "@/types";
 
-interface ReviewListItem {
-  puzzle: PuzzleSummary;
-  lastMs: number;
-  attemptCount: number;
-}
+const emptyCards: ReviewSrsItem[] = [];
+const pageSize = 24;
 
 export function ReviewClient({
   summaries,
   viewerPlan = "guest",
-  srsItems = [],
+  srsItems = emptyCards,
   freeLimit = 20,
-  now = new Date(),
+  now,
+  reviewDay,
+  timeZone,
 }: {
   summaries: PuzzleSummary[];
   viewerPlan?: ViewerPlan;
   srsItems?: ReviewSrsItem[];
   freeLimit?: number;
   now?: Date;
+  reviewDay?: string;
+  timeZone?: string;
 }) {
   const { t, locale } = useLocale();
   const [attempts, setAttempts] = useState<AttemptRecord[] | null>(null);
+  const [topic, setTopic] = useState<PuzzleTag | null>(null);
+  const [shown, setShown] = useState(pageSize);
+  const isSrsMode = viewerPlan === "pro";
+  const day = reviewDay ?? todayLocalKey(now);
+  const dateFormatter = useMemo(
+    () => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone }),
+    [locale, timeZone],
+  );
+  const ready = isSrsMode || attempts !== null;
 
   useEffect(() => {
+    if (isSrsMode) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setAttempts(loadAttempts());
-  }, []);
+  }, [isSrsMode]);
 
-  const attemptsList: AttemptRecord[] = useMemo(() => attempts ?? [], [attempts]);
-
-  const lastAttemptByPuzzle = useMemo(() => lastAttemptMsMap(attemptsList), [attemptsList]);
-
-  const attemptCountByPuzzle = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const a of attemptsList) {
-      m.set(a.puzzleId, (m.get(a.puzzleId) ?? 0) + 1);
-    }
-    return m;
-  }, [attemptsList]);
-
-  const summaryById = useMemo(() => {
-    return new Map(summaries.map((summary) => [summary.id, summary]));
-  }, [summaries]);
-
-  const localWrongItems = useMemo<ReviewListItem[]>(() => {
-    return summaries
-      .filter((p) => getStatusFor(p.id, attemptsList) === "attempted")
-      .sort((a, b) => {
-        const aMs = lastAttemptByPuzzle.get(a.id) ?? 0;
-        const bMs = lastAttemptByPuzzle.get(b.id) ?? 0;
-        return bMs - aMs;
-      })
-      .map((puzzle) => ({
-        puzzle,
-        lastMs: lastAttemptByPuzzle.get(puzzle.id) ?? 0,
-        attemptCount: attemptCountByPuzzle.get(puzzle.id) ?? 0,
-      }));
-  }, [summaries, attemptsList, lastAttemptByPuzzle, attemptCountByPuzzle]);
-
-  const srsReviewItems = useMemo<ReviewListItem[]>(() => {
-    return srsItems
-      .map((item) => {
-        const puzzle = summaryById.get(item.puzzleId);
-        if (!puzzle) return null;
-        return {
-          puzzle,
-          lastMs: item.lastAttemptedMs,
-          attemptCount: item.attemptCount,
-        };
-      })
-      .filter((item): item is ReviewListItem => item !== null);
-  }, [srsItems, summaryById]);
-
-  const isSrsMode = viewerPlan === "pro";
-  const insights = useMemo(
+  const queue = useMemo(
     () =>
-      getTrainingInsights({
-        attempts: attemptsList,
+      buildReviewQueue({
         summaries,
-        dueReviewItems: isSrsMode ? srsItems : undefined,
-        now,
+        attempts: attempts ?? [],
+        due: isSrsMode ? srsItems : undefined,
+        limit: viewerPlan === "free" ? freeLimit : undefined,
+        day,
       }),
-    [attemptsList, summaries, isSrsMode, srsItems, now],
+    [summaries, attempts, isSrsMode, srsItems, viewerPlan, freeLimit, day],
   );
-  const visibleLocalItems =
-    viewerPlan === "free" ? localWrongItems.slice(0, freeLimit) : localWrongItems;
-  const visibleItems = isSrsMode ? srsReviewItems : visibleLocalItems;
-  const totalReviewCount = isSrsMode ? srsReviewItems.length : localWrongItems.length;
-  const hiddenFreeCount =
-    !isSrsMode && viewerPlan === "free"
-      ? Math.max(0, localWrongItems.length - visibleLocalItems.length)
-      : 0;
-  const ready = isSrsMode || attempts !== null;
+  const focusTag = queue.focus?.puzzle.tag;
+  const selected = queue.topics.some(([tag]) => tag === topic) ? topic : null;
+  const filtered = selected
+    ? queue.visible.filter((item) => item.puzzle.tag === selected)
+    : queue.visible;
+  const first = selected ? filtered[0] : queue.focus;
+  const copy = t.review.insights;
 
   useEffect(() => {
     if (!ready) return;
@@ -114,230 +77,195 @@ export function ReviewClient({
       locale,
       source: "review",
       plan: viewerPlan,
-      result: totalReviewCount > 0 ? "has_items" : "empty",
+      result: queue.total > 0 ? "has_items" : "empty",
     });
     track("review_recommendation_viewed", {
       locale,
       source: "review",
       recommendationType: isSrsMode ? "srs" : "review",
-      ...(insights.weakTags[0] ? { tag: insights.weakTags[0].tag } : {}),
+      ...(focusTag ? { tag: focusTag } : {}),
     });
-  }, [insights.weakTags, isSrsMode, locale, ready, totalReviewCount, viewerPlan]);
+  }, [focusTag, isSrsMode, locale, ready, queue.total, viewerPlan]);
 
-  const subtitle = isSrsMode ? t.review.srsSubtitle : t.review.subtitle;
-  const emptyText = isSrsMode ? t.review.emptySrs : t.review.empty;
+  function trackOpen({ puzzle }: ReviewListItem) {
+    track("review_item_opened", {
+      locale,
+      source: "review",
+      plan: viewerPlan,
+      tag: puzzle.tag,
+      difficulty: puzzle.difficulty,
+    });
+  }
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-1">
-        <h1 className="font-[family-name:var(--font-display)] text-2xl sm:text-3xl text-white">
+      <header className="space-y-1">
+        <h1 className="font-[family-name:var(--font-display)] text-2xl text-white sm:text-3xl">
           {t.review.title}
         </h1>
-        <p className="text-sm text-white/50">{subtitle}</p>
-      </div>
+        <p className="text-sm text-white/60">
+          {isSrsMode ? t.review.srsSubtitle : t.review.subtitle}
+        </p>
+      </header>
 
-      {ready ? (
-        <ReviewInsightPanel
-          insights={insights}
-          isSrsMode={isSrsMode}
-          tagLabels={t.tags}
-          copy={t.review.insights}
-        />
-      ) : null}
+      {ready && (
+        <section className="relative isolate overflow-hidden rounded-2xl border border-accent/20 bg-accent/[0.045] p-5 sm:p-7">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 -z-10 w-72 opacity-20 [background-image:linear-gradient(var(--color-board-2)_1px,transparent_1px),linear-gradient(90deg,var(--color-board-2)_1px,transparent_1px)] [background-size:24px_24px] [mask-image:linear-gradient(90deg,transparent,black)]"
+          />
+          <h2 className="text-xs font-semibold uppercase tracking-[0.15em] text-accent">
+            {copy.title}
+          </h2>
+          <div className="mt-4 grid gap-5 sm:grid-cols-[1fr_auto] sm:items-center">
+            <div className="space-y-4">
+              <p
+                aria-live="polite"
+                className="text-lg font-medium leading-snug text-white sm:text-xl"
+              >
+                {first
+                  ? (isSrsMode ? copy.focusDue : copy.focusWithTag).replace(
+                      "{{tag}}",
+                      t.tags[first.puzzle.tag],
+                    )
+                  : isSrsMode
+                    ? t.review.emptySrs
+                    : t.review.empty}
+              </p>
+              <LocalizedLink
+                href={first ? puzzleHref(first) : "/today"}
+                onClick={() => first && trackOpen(first)}
+                className="inline-flex min-h-11 items-center gap-3 rounded-full bg-accent px-5 text-sm font-semibold text-black transition-opacity hover:opacity-85"
+              >
+                {first ? copy.start : t.nav.today}
+                <ArrowRight aria-hidden="true" size={16} />
+              </LocalizedLink>
+            </div>
+            <dl className="grid grid-cols-2 divide-x divide-white/15 text-center sm:min-w-56">
+              <Metric label={copy.dueNow} value={queue.total} />
+              <Metric
+                label={isSrsMode ? copy.backlog : copy.cleared}
+                value={isSrsMode ? queue.overdue : queue.cleared}
+              />
+            </dl>
+          </div>
+        </section>
+      )}
 
-      {hiddenFreeCount > 0 ? (
-        <div className="flex flex-col gap-3 rounded-xl border border-[color:var(--color-accent)]/20 bg-[color:var(--color-accent)]/5 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-white/65">
+      {queue.hidden > 0 && (
+        <div className="flex flex-col gap-3 text-sm text-white/65 sm:flex-row sm:items-center sm:justify-between">
+          <p>
             {t.review.freeLimitNotice
               .replace("{{limit}}", String(freeLimit))
-              .replace("{{count}}", String(hiddenFreeCount))}
+              .replace("{{count}}", String(queue.hidden))}
           </p>
-          <LocalizedLink
-            href="/pricing"
-            className="self-start rounded-full bg-[var(--color-accent)] px-4 py-2 text-xs font-semibold text-black transition-opacity hover:opacity-90 sm:self-auto"
-          >
+          <LocalizedLink href="/pricing" className="shrink-0 text-accent hover:underline">
             {t.review.freeLimitCta}
           </LocalizedLink>
         </div>
-      ) : null}
+      )}
 
-      {!ready ? null : visibleItems.length === 0 ? (
-        <div className="rounded-xl border border-white/10 bg-white/5 p-8 text-center">
-          <p className="text-sm text-white/50">{emptyText}</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {visibleItems.map((item) => (
-            <ReviewCard
-              key={item.puzzle.id}
-              item={item}
-              locale={locale}
-              lastAttemptedLabel={t.review.lastAttempted}
-              attemptCountLabel={t.review.attemptCount}
-              boardSizeLabel={BOARD_SIZE_LABELS[item.puzzle.boardSize]}
-              plan={viewerPlan}
-              tagLabel={t.tags[item.puzzle.tag]}
-              statusTitle={t.puzzles.statusAttempted}
-            />
-          ))}
-        </div>
+      {queue.visible.length > 0 && (
+        <section className="space-y-4">
+          <div role="group" aria-label={t.puzzles.filterTag} className="flex flex-wrap gap-2">
+            {([[null, queue.visible.length], ...queue.topics] as const).map(([tag, count]) => (
+              <button
+                key={tag ?? "all"}
+                type="button"
+                aria-pressed={selected === tag}
+                onClick={() => {
+                  setTopic(tag);
+                  setShown(pageSize);
+                }}
+                className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/15 px-3.5 text-sm text-white/70 transition-colors hover:border-white/40 aria-pressed:border-accent/50 aria-pressed:bg-accent/10 aria-pressed:text-accent"
+              >
+                {tag ? t.tags[tag] : t.puzzles.all}
+                <span className="text-xs tabular-nums opacity-80">{count}</span>
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {filtered.slice(0, shown).map((item) => (
+              <ReviewCard
+                key={item.puzzle.id}
+                item={item}
+                dateFormatter={dateFormatter}
+                onOpen={() => trackOpen(item)}
+              />
+            ))}
+          </div>
+          {filtered.length > shown && (
+            <button
+              type="button"
+              onClick={() => setShown((n) => n + pageSize)}
+              className="w-full rounded-xl border border-white/15 py-3 text-sm text-white/75 hover:bg-white/5"
+            >
+              {copy.more}
+            </button>
+          )}
+        </section>
       )}
     </div>
   );
 }
 
-function ReviewInsightPanel({
-  insights,
-  isSrsMode,
-  tagLabels,
-  copy,
-}: {
-  insights: TrainingInsights;
-  isSrsMode: boolean;
-  tagLabels: Record<PuzzleTag, string>;
-  copy: {
-    title: string;
-    dueNow: string;
-    backlog: string;
-    weakTags: string;
-    noWeakTags: string;
-    focusTitle: string;
-    focusWithTag: string;
-    focusBacklog: string;
-    focusClear: string;
-    whySrs: string;
-    whyLocal: string;
-  };
-}) {
-  const primaryTag = insights.weakTags[0];
-  const focusText = primaryTag
-    ? copy.focusWithTag.replace("{{tag}}", tagLabels[primaryTag.tag])
-    : insights.reviewBacklogCount > 0
-      ? copy.focusBacklog
-      : copy.focusClear;
-
-  return (
-    <section className="rounded-xl border border-white/10 bg-white/5 p-5">
-      <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_minmax(220px,0.75fr)]">
-        <div className="flex flex-col gap-4">
-          <div>
-            <h2 className="font-[family-name:var(--font-headline)] text-lg text-white">
-              {copy.title}
-            </h2>
-            <p className="mt-1 text-sm leading-relaxed text-white/55">
-              {isSrsMode ? copy.whySrs : copy.whyLocal}
-            </p>
-          </div>
-
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.08em] text-white/35">
-              {copy.focusTitle}
-            </p>
-            <p className="mt-1 text-sm leading-relaxed text-white/75">{focusText}</p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <InsightMetric label={copy.dueNow} value={String(insights.dueTodayCount)} />
-          <InsightMetric label={copy.backlog} value={String(insights.reviewBacklogCount)} />
-        </div>
-      </div>
-
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold uppercase tracking-[0.08em] text-white/35">
-          {copy.weakTags}
-        </span>
-        {insights.weakTags.length === 0 ? (
-          <span className="text-sm text-white/45">{copy.noWeakTags}</span>
-        ) : (
-          insights.weakTags.map((item) => (
-            <span
-              key={item.tag}
-              className="rounded-full border border-white/10 bg-black/15 px-2.5 py-1 text-sm text-white/70"
-            >
-              {tagLabels[item.tag]} · {item.wrongCount}
-            </span>
-          ))
-        )}
-      </div>
-    </section>
-  );
+function puzzleHref(item: ReviewListItem) {
+  return `/puzzles/${encodeURIComponent(item.puzzle.id)}`;
 }
 
-function InsightMetric({ label, value }: { label: string; value: string }) {
+function Metric({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded-lg border border-white/10 bg-black/15 px-3 py-3">
-      <div className="text-xs text-white/45">{label}</div>
-      <div className="mt-1 font-[family-name:var(--font-headline)] text-xl text-white">{value}</div>
+    <div className="flex flex-col-reverse gap-1 px-4">
+      <dt className="text-xs text-white/65">{label}</dt>
+      <dd className="font-[family-name:var(--font-headline)] text-3xl tabular-nums text-white">
+        {value}
+      </dd>
     </div>
   );
 }
 
 function ReviewCard({
   item,
-  locale,
-  lastAttemptedLabel,
-  attemptCountLabel,
-  boardSizeLabel,
-  plan,
-  tagLabel,
-  statusTitle,
+  onOpen,
+  dateFormatter,
 }: {
   item: ReviewListItem;
-  locale: "zh" | "en" | "ja" | "ko";
-  lastAttemptedLabel: string;
-  attemptCountLabel: string;
-  boardSizeLabel: string;
-  plan: ViewerPlan;
-  tagLabel: string;
-  statusTitle: string;
+  onOpen: () => void;
+  dateFormatter: Intl.DateTimeFormat;
 }) {
+  const { t, locale } = useLocale();
   const { puzzle, lastMs, attemptCount } = item;
-  const lastDateText = lastMs
-    ? new Date(lastMs).toLocaleDateString(
-        locale === "zh" ? "zh-CN" : locale === "ja" ? "ja-JP" : locale === "ko" ? "ko-KR" : "en-US",
-        { month: "short", day: "numeric" },
-      )
-    : "";
-
+  const date = lastMs ? dateFormatter.format(lastMs) : "";
   return (
     <LocalizedLink
-      href={`/puzzles/${encodeURIComponent(puzzle.id)}`}
-      onClick={() =>
-        track("review_item_opened", {
-          locale,
-          source: "review",
-          plan,
-          tag: puzzle.tag,
-          difficulty: puzzle.difficulty,
-        })
-      }
-      className="group relative rounded-xl border border-white/10 bg-white/5 p-4 transition-all hover:border-[color:var(--color-accent)]/30 hover:bg-white/10"
+      href={puzzleHref(item)}
+      onClick={onOpen}
+      prefetch={false}
+      className="group flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.04] p-4 transition-colors hover:border-accent/40 hover:bg-white/[0.07]"
     >
-      <div className="absolute right-3 top-3">
-        <PuzzleStatusBadge status="attempted" size="sm" title={statusTitle} />
+      <div className="flex flex-wrap items-center gap-2 text-xs text-white/65">
+        <span>{t.tags[puzzle.tag]}</span>
+        <span
+          aria-label={`${t.home.difficulty} ${puzzle.difficulty}/5`}
+          className="tracking-wide text-accent/80"
+        >
+          {"★".repeat(puzzle.difficulty)}
+          <span className="text-white/20">{"★".repeat(5 - puzzle.difficulty)}</span>
+        </span>
+        <span className="text-white/55">{t.puzzles.boardSize[puzzle.boardSize]}</span>
+        <span className="ml-auto font-mono text-white/55">{puzzle.id}</span>
       </div>
-
-      <div className="mb-2 flex items-center justify-between pr-6">
-        <span className="max-w-[70%] truncate text-sm text-white/50">
-          {lastAttemptedLabel.replace("{{date}}", lastDateText)}
-        </span>
-        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-sm text-white/50">
-          {boardSizeLabel}
-        </span>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-base font-medium text-white">{localized(puzzle.prompt, locale)}</h3>
+        <ArrowRight
+          aria-hidden="true"
+          size={16}
+          className="shrink-0 text-white/50 group-hover:text-accent"
+        />
       </div>
-
-      <h3 className="mb-2 line-clamp-2 text-sm font-medium text-white">
-        {localized(puzzle.prompt, locale)}
-      </h3>
-
-      <div className="flex items-center gap-2 text-sm text-white/50">
-        <span className="rounded-full bg-white/5 px-2 py-0.5">{tagLabel}</span>
-        <span>{"★".repeat(puzzle.difficulty)}</span>
-        <span className="text-white/10">{"★".repeat(5 - puzzle.difficulty)}</span>
-        <span className="ml-auto text-white/50">
-          {attemptCountLabel.replace("{{count}}", String(attemptCount))}
-        </span>
+      <div className="mt-auto flex flex-wrap justify-between gap-1 text-xs text-white/55">
+        {date && <span>{t.review.lastAttempted.replace("{{date}}", date)}</span>}
+        <span>{t.review.attemptCount.replace("{{count}}", String(attemptCount))}</span>
       </div>
     </LocalizedLink>
   );

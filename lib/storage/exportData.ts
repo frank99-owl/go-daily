@@ -4,10 +4,8 @@
  * Allows users to backup and restore their attempt history.
  */
 
-import type { AttemptRecord } from "@/types";
-
 import { attemptKey } from "./attemptKey";
-import { loadAttempts, replaceAttempts } from "./storage";
+import { isAttemptRecord, loadAttempts, replaceAttempts } from "./storage";
 
 export interface ExportPayload {
   version: number;
@@ -109,7 +107,12 @@ export function importUserData(jsonString: string): {
     // Merge with existing data (deduplicate by shared attemptKey)
     const existing = loadAttempts();
     const seen = new Set(existing.map(attemptKey));
-    const newAttempts = attempts.filter((a) => !seen.has(attemptKey(a)));
+    const newAttempts = attempts.filter((a) => {
+      const key = attemptKey(a);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 
     const merged = [...existing, ...newAttempts];
     replaceAttempts(merged);
@@ -118,28 +121,4 @@ export function importUserData(jsonString: string): {
   } catch {
     return { ok: false, error: "Failed to save imported data." };
   }
-}
-
-function isCoord(value: unknown): boolean {
-  return (
-    !!value &&
-    typeof value === "object" &&
-    typeof (value as Record<string, unknown>).x === "number" &&
-    Number.isInteger((value as Record<string, unknown>).x) &&
-    typeof (value as Record<string, unknown>).y === "number" &&
-    Number.isInteger((value as Record<string, unknown>).y)
-  );
-}
-
-function isAttemptRecord(value: unknown): value is AttemptRecord {
-  return (
-    !!value &&
-    typeof value === "object" &&
-    typeof (value as Record<string, unknown>).puzzleId === "string" &&
-    typeof (value as Record<string, unknown>).date === "string" &&
-    ((value as Record<string, unknown>).userMove === null ||
-      isCoord((value as Record<string, unknown>).userMove)) &&
-    typeof (value as Record<string, unknown>).correct === "boolean" &&
-    typeof (value as Record<string, unknown>).solvedAtMs === "number"
-  );
 }

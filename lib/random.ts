@@ -1,4 +1,4 @@
-import { getStatusFor } from "@/lib/puzzle/puzzleStatus";
+import { indexAttempts } from "@/lib/puzzle/puzzleStatus";
 import type { AttemptRecord } from "@/types";
 
 export type RandomPool = "all" | "unattempted" | "wrong";
@@ -15,10 +15,11 @@ export function pickRandomPuzzle<T extends { id: string }>(
   pool: RandomPool = "all",
 ): T | null {
   let candidates = puzzles;
-  if (pool === "unattempted") {
-    candidates = puzzles.filter((p) => getStatusFor(p.id, attempts) === "unattempted");
-  } else if (pool === "wrong") {
-    candidates = puzzles.filter((p) => getStatusFor(p.id, attempts) === "attempted");
+  if (pool !== "all") {
+    const progress = indexAttempts(attempts);
+    candidates = puzzles.filter((p) =>
+      pool === "wrong" ? progress.get(p.id)?.latest.correct === false : !progress.has(p.id),
+    );
   }
   if (candidates.length === 0) return null;
   const idx = Math.floor(Math.random() * candidates.length);

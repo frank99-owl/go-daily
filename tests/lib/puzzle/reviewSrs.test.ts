@@ -3,14 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 import { syncAndReadDueSrsItems } from "@/lib/puzzle/reviewSrs";
 import type { PuzzleSummary } from "@/types";
 
-type QueryResult = { data?: unknown; error?: { message: string } | null };
+type QueryResult = { data?: unknown[]; count?: number; error?: { message: string } | null };
 
 function query(result: QueryResult) {
   const q: Record<string, unknown> = {
     select: vi.fn(() => q),
     eq: vi.fn(() => q),
     order: vi.fn(() => q),
-    limit: vi.fn(() => Promise.resolve(result)),
+    range: vi.fn(() => Promise.resolve({ count: result.data?.length ?? 0, ...result })),
     upsert: vi.fn(() => Promise.resolve(result)),
     then: (resolve: (value: QueryResult) => unknown, reject?: (reason: unknown) => unknown) =>
       Promise.resolve(result).then(resolve, reject),
@@ -42,6 +42,60 @@ function epoch(iso: string): number {
 type SupabaseParam = Parameters<typeof syncAndReadDueSrsItems>[0]["supabase"];
 
 describe("syncAndReadDueSrsItems", () => {
+  it("reads both tables through the last page before reconstructing any cards", async () => {
+    const attempt = {
+      puzzle_id: "p1",
+      correct: false,
+      client_solved_at_ms: epoch("2026-04-23T00:00:00Z"),
+    };
+    const card = {
+      puzzle_id: "p2",
+      ease_factor: 2.5,
+      interval_days: 1,
+      due_date: "2026-04-24",
+      last_reviewed_at: "2026-04-23T00:00:00Z",
+    };
+    const next = query({
+      data: [{ ...attempt, correct: true, client_solved_at_ms: epoch("2026-04-24T00:00:00Z") }],
+    });
+    const from = vi
+      .fn()
+      .mockReturnValueOnce(query({ data: [attempt], count: 2 }))
+      .mockReturnValueOnce(query({ data: [card], count: 2 }))
+      .mockReturnValueOnce(next)
+      .mockReturnValueOnce(query({ data: [{ ...card, puzzle_id: "p3" }] }))
+      .mockReturnValueOnce(query({}));
+    const items = await syncAndReadDueSrsItems({
+      supabase: { from } as unknown as SupabaseParam,
+      userId: "u",
+      summaries: ["p1", "p2", "p3"].map(summary),
+      timeZone: "UTC",
+      now: new Date("2026-04-24T12:00:00Z"),
+    });
+    expect(next.range).toHaveBeenCalledWith(1, 1000);
+    expect(items.map((item) => item.puzzleId)).toEqual(["p2", "p3"]);
+  });
+
+  it("rejects a failed second page without writing partial results", async () => {
+    const from = vi
+      .fn()
+      .mockReturnValueOnce(
+        query({ data: [{ puzzle_id: "p1", correct: false, client_solved_at_ms: 123 }], count: 2 }),
+      )
+      .mockReturnValueOnce(query({ data: [] }))
+      .mockReturnValueOnce(query({ error: { message: "offline" } }));
+    await expect(
+      syncAndReadDueSrsItems({
+        supabase: { from } as unknown as SupabaseParam,
+        userId: "u",
+        summaries: [summary("p1")],
+        timeZone: "UTC",
+        now: new Date("2026-04-24T12:00:00Z"),
+      }),
+    ).rejects.toThrow("failed to read attempts");
+    expect(from).toHaveBeenCalledTimes(3);
+  });
+
   it("rebuilds missing SRS cards from attempts and returns only due known puzzles", async () => {
     const attempts = query({
       data: [

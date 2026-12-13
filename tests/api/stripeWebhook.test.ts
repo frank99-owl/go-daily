@@ -23,6 +23,7 @@ vi.mock("@/lib/stripe/server", () => ({
     webhooks: { constructEvent: mocks.constructEvent },
     subscriptions: { retrieve: mocks.retrieveSubscription },
   }),
+  getProPriceId: (interval: string) => "price_" + interval,
   inferPlanFromPriceId: (priceId: string | null | undefined) =>
     priceId === "price_monthly" ? "pro_monthly" : null,
 }));
@@ -43,7 +44,7 @@ type QueryResult = { data?: unknown; error?: { code?: string; message: string } 
 function query(result: QueryResult) {
   const q: Record<string, unknown> = {
     insert: vi.fn(() => Promise.resolve(result)),
-    upsert: vi.fn(() => Promise.resolve(result)),
+    single: vi.fn(() => Promise.resolve(result)),
     update: vi.fn(() => q),
     select: vi.fn(() => q),
     eq: vi.fn(() => q),
@@ -108,6 +109,70 @@ describe("/api/stripe/webhook", () => {
     mocks.createPortalSession.mockResolvedValue({ url: "https://billing.stripe.test/session_1" });
     mocks.sendPaymentFailedEmail.mockResolvedValue({ sent: true, id: "email_1" });
     mocks.sendSubscriptionStartedEmail.mockResolvedValue({ sent: true, id: "email_2" });
+  });
+
+  it("does not claim events without a verified signature", async () => {
+    const unsigned = new Request("https://go-daily.app/api/stripe/webhook", {
+      method: "POST",
+      body: "{}",
+    });
+    expect((await POST(unsigned)).status).toBe(400);
+    mocks.constructEvent.mockImplementation(() => {
+      throw new Error("invalid");
+    });
+    expect((await POST(request())).status).toBe(400);
+    expect(mocks.createServiceClient).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "ignores metadata Pro for unknown prices, revoking a previous link if present (%s)",
+    async (linked) => {
+      const sub = makeSubscription({
+        metadata: { user_id: "user_1", plan: "pro_monthly" },
+        items: { data: [{ price: { id: "other" } }] },
+      });
+      mocks.constructEvent.mockReturnValue({
+        id: "evt_price",
+        type: "customer.subscription.updated",
+        data: { object: sub },
+      });
+      mocks.retrieveSubscription.mockResolvedValue(sub);
+      const subs = query({
+        data: linked
+          ? { stripe_subscription_id: sub.id, status: "active", updated_at: "2026-01-01" }
+          : null,
+        error: null,
+      });
+      mocks.createServiceClient.mockReturnValue({
+        from: (t: string) => (t === "subscriptions" ? subs : query({ error: null })),
+      });
+      expect((await POST(request())).status).toBe(200);
+      if (linked)
+        expect(subs.update).toHaveBeenCalledWith(
+          expect.objectContaining({ status: "unrecognized_price", plan: "unknown" }),
+        );
+      else {
+        expect(subs.update).not.toHaveBeenCalled();
+        expect(subs.insert).not.toHaveBeenCalled();
+      }
+      expect(mocks.sendSubscriptionStartedEmail).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects mismatched owners before linking a checkout to an account", async () => {
+    mocks.constructEvent.mockReturnValue({
+      id: "evt_mismatch",
+      type: "checkout.session.completed",
+      data: { object: { subscription: "sub_1", client_reference_id: "user_2" } },
+    });
+    mocks.retrieveSubscription.mockResolvedValue(
+      makeSubscription({ metadata: { user_id: "user_1" } }),
+    );
+    const tables = vi.fn(() => query({ error: null }));
+    mocks.createServiceClient.mockReturnValue({ from: tables });
+    expect((await POST(request())).status).toBe(500);
+    expect(tables).not.toHaveBeenCalledWith("subscriptions");
+    expect(mocks.sendSubscriptionStartedEmail).not.toHaveBeenCalled();
   });
 
   it("rejects oversized webhook bodies even without Content-Length", async () => {
@@ -178,7 +243,7 @@ describe("/api/stripe/webhook", () => {
         .fn()
         .mockReturnValueOnce(query({ error: null })) // stripe_events insert claim
         .mockReturnValueOnce(subscriptionQ) // subscriptions select existing
-        .mockReturnValueOnce(subscriptionQ) // subscriptions upsert
+        .mockReturnValueOnce(subscriptionQ) // subscriptions write
         .mockReturnValueOnce(query({ error: null })) // stripe_events mark processed
         .mockReturnValueOnce(profileQ), // profiles email state
     };
@@ -188,7 +253,7 @@ describe("/api/stripe/webhook", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
-    expect(subscriptionQ.upsert).toHaveBeenCalledWith(
+    expect(subscriptionQ.insert).toHaveBeenCalledWith(
       expect.objectContaining({
         user_id: "user_1",
         stripe_customer_id: "cus_1",
@@ -196,7 +261,6 @@ describe("/api/stripe/webhook", () => {
         plan: "pro_monthly",
         status: "active",
       }),
-      { onConflict: "user_id" },
     );
     expect(admin.auth.admin.getUserById).toHaveBeenCalledWith("user_1");
     expect(mocks.sendSubscriptionStartedEmail).toHaveBeenCalledWith({
@@ -220,8 +284,8 @@ describe("/api/stripe/webhook", () => {
     mocks.retrieveSubscription.mockResolvedValue(canceled);
 
     const existingSelectQ = query({ data: null, error: null });
-    const upsertQ = query({ data: null, error: null });
-    upsertQ.upsert = vi.fn(() =>
+    const writeQ = query({ data: null, error: null });
+    writeQ.insert = vi.fn(() =>
       Promise.resolve({ error: { code: "23503", message: "foreign key violation" } }),
     );
     const markProcessedQ = query({ error: null });
@@ -230,7 +294,7 @@ describe("/api/stripe/webhook", () => {
         .fn()
         .mockReturnValueOnce(query({ error: null })) // stripe_events insert claim
         .mockReturnValueOnce(existingSelectQ) // subscriptions select existing
-        .mockReturnValueOnce(upsertQ) // subscriptions upsert
+        .mockReturnValueOnce(writeQ) // subscriptions write
         .mockReturnValueOnce(markProcessedQ), // stripe_events mark processed
     };
     mocks.createServiceClient.mockReturnValue(admin);
@@ -239,7 +303,7 @@ describe("/api/stripe/webhook", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
-    expect(upsertQ.upsert).toHaveBeenCalled();
+    expect(writeQ.insert).toHaveBeenCalled();
     expect(markProcessedQ.update).toHaveBeenCalledWith(
       expect.objectContaining({
         processed_at: expect.any(String),
@@ -285,7 +349,7 @@ describe("/api/stripe/webhook", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
-    expect(existingSelectQ.upsert).not.toHaveBeenCalled();
+    expect(existingSelectQ.update).not.toHaveBeenCalled();
     expect(markProcessedQ.update).toHaveBeenCalled();
   });
 
@@ -393,15 +457,22 @@ describe("/api/stripe/webhook", () => {
           makeSubscription({ metadata: { user_id: "user_1" }, status: "canceled" }),
         );
 
-        const upsert = query({ error: null });
+        const write = query({ error: null });
         const admin = {
           from: vi
             .fn()
             .mockReturnValueOnce(query({ error: null })) // stripe_events insert claim
             .mockReturnValueOnce(
-              query({ data: { stripe_subscription_id: "sub_1", status: "canceled" }, error: null }),
+              query({
+                data: {
+                  stripe_subscription_id: "sub_1",
+                  status: "canceled",
+                  updated_at: "2026-01-01",
+                },
+                error: null,
+              }),
             ) // subscriptions select existing
-            .mockReturnValueOnce(upsert) // subscriptions upsert
+            .mockReturnValueOnce(write) // subscriptions write
             .mockReturnValueOnce(query({ error: null })), // stripe_events mark processed
         };
         mocks.createServiceClient.mockReturnValue(admin);
@@ -410,9 +481,8 @@ describe("/api/stripe/webhook", () => {
 
         expect(response.status).toBe(200);
         expect(mocks.retrieveSubscription).toHaveBeenCalledWith("sub_1");
-        expect(upsert.upsert).toHaveBeenCalledWith(
+        expect(write.update).toHaveBeenCalledWith(
           expect.objectContaining({ user_id: "user_1", status: "canceled" }),
-          { onConflict: "user_id" },
         );
       },
     );
@@ -463,13 +533,13 @@ describe("/api/stripe/webhook", () => {
       );
 
       const existingSelect = query({ data: null, error: null });
-      const upsert = query({ error: null });
+      const write = query({ error: null });
       const admin = {
         from: vi
           .fn()
           .mockReturnValueOnce(query({ error: null })) // stripe_events insert claim
           .mockReturnValueOnce(existingSelect) // subscriptions select existing
-          .mockReturnValueOnce(upsert) // subscriptions upsert
+          .mockReturnValueOnce(write) // subscriptions write
           .mockReturnValueOnce(query({ error: null })), // stripe_events mark processed
       };
       mocks.createServiceClient.mockReturnValue(admin);
@@ -478,14 +548,13 @@ describe("/api/stripe/webhook", () => {
 
       expect(response.status).toBe(200);
       expect(mocks.retrieveSubscription).toHaveBeenCalledWith("sub_1");
-      expect(upsert.upsert).toHaveBeenCalledTimes(1);
-      expect(upsert.upsert).toHaveBeenCalledWith(
+      expect(write.insert).toHaveBeenCalledTimes(1);
+      expect(write.insert).toHaveBeenCalledWith(
         expect.objectContaining({
           user_id: "user_1",
           first_paid_at: firstPaidIso,
           coach_anchor_day: 12,
         }),
-        { onConflict: "user_id" },
       );
       expect(mocks.captureServerEvent).toHaveBeenCalledWith({
         distinctId: "user_1",
@@ -519,16 +588,20 @@ describe("/api/stripe/webhook", () => {
       );
 
       const existingSelect = query({
-        data: { first_paid_at: originalFirstPaidIso, coach_anchor_day: 12 },
+        data: {
+          updated_at: "2026-01-01",
+          first_paid_at: originalFirstPaidIso,
+          coach_anchor_day: 12,
+        },
         error: null,
       });
-      const upsert = query({ error: null });
+      const write = query({ error: null });
       const admin = {
         from: vi
           .fn()
           .mockReturnValueOnce(query({ error: null }))
           .mockReturnValueOnce(existingSelect)
-          .mockReturnValueOnce(upsert)
+          .mockReturnValueOnce(write)
           .mockReturnValueOnce(query({ error: null })),
       };
       mocks.createServiceClient.mockReturnValue(admin);
@@ -536,12 +609,11 @@ describe("/api/stripe/webhook", () => {
       const response = await POST(request());
 
       expect(response.status).toBe(200);
-      expect(upsert.upsert).toHaveBeenCalledWith(
+      expect(write.update).toHaveBeenCalledWith(
         expect.objectContaining({
           first_paid_at: originalFirstPaidIso,
           coach_anchor_day: 12,
         }),
-        { onConflict: "user_id" },
       );
     });
 
@@ -604,7 +676,7 @@ describe("/api/stripe/webhook", () => {
   });
 
   describe("invoice.payment_failed", () => {
-    it("stores the past_due subscription as paid through the failed renewal and sends a billing portal email", async () => {
+    it("stores the past_due subscription as paid through the failed renewal and sends an account reminder after processing", async () => {
       mocks.constructEvent.mockReturnValue({
         id: "evt_invoice_failed",
         type: "invoice.payment_failed",
@@ -629,10 +701,14 @@ describe("/api/stripe/webhook", () => {
       );
 
       const existingSelect = query({
-        data: { first_paid_at: "2026-05-12T00:00:00.000Z", coach_anchor_day: 12 },
+        data: {
+          updated_at: "2026-01-01",
+          first_paid_at: "2026-05-12T00:00:00.000Z",
+          coach_anchor_day: 12,
+        },
         error: null,
       });
-      const upsert = query({ error: null });
+      const write = query({ error: null });
       const profileSelect = query({
         data: {
           locale: "zh",
@@ -654,9 +730,9 @@ describe("/api/stripe/webhook", () => {
           .fn()
           .mockReturnValueOnce(query({ error: null })) // stripe_events insert claim
           .mockReturnValueOnce(existingSelect) // subscriptions select existing
-          .mockReturnValueOnce(upsert) // subscriptions upsert
-          .mockReturnValueOnce(profileSelect) // profiles email state
-          .mockReturnValueOnce(query({ error: null })), // stripe_events mark processed
+          .mockReturnValueOnce(write) // subscriptions write
+          .mockReturnValueOnce(query({ error: null })) // stripe_events mark processed
+          .mockReturnValueOnce(profileSelect), // profiles email state
       };
       mocks.createServiceClient.mockReturnValue(admin);
 
@@ -664,7 +740,7 @@ describe("/api/stripe/webhook", () => {
 
       expect(response.status).toBe(200);
       expect(mocks.retrieveSubscription).toHaveBeenCalledWith("sub_1");
-      expect(upsert.upsert).toHaveBeenCalledWith(
+      expect(write.update).toHaveBeenCalledWith(
         expect.objectContaining({
           user_id: "user_1",
           status: "past_due",
@@ -672,16 +748,11 @@ describe("/api/stripe/webhook", () => {
           first_paid_at: "2026-05-12T00:00:00.000Z",
           coach_anchor_day: 12,
         }),
-        { onConflict: "user_id" },
       );
-      expect(mocks.createPortalSession).toHaveBeenCalledWith({
-        customer: "cus_1",
-        return_url: "https://go-daily.app/zh/account",
-      });
+      expect(mocks.createPortalSession).not.toHaveBeenCalled();
       expect(mocks.sendPaymentFailedEmail).toHaveBeenCalledWith({
         to: "user@example.com",
         locale: "zh",
-        portalUrl: "https://billing.stripe.test/session_1",
         unsubscribeToken: "tok_1",
       });
       expect(mocks.captureServerEvent).toHaveBeenCalledWith({
@@ -708,7 +779,7 @@ describe("/api/stripe/webhook", () => {
         makeSubscription({ metadata: { user_id: "user_1" }, status }),
       );
 
-      const upsert = query({ error: null });
+      const write = query({ error: null });
       const admin = {
         auth: {
           admin: {
@@ -722,7 +793,7 @@ describe("/api/stripe/webhook", () => {
           .fn()
           .mockReturnValueOnce(query({ error: null })) // stripe_events insert claim
           .mockReturnValueOnce(query({ data: null, error: null })) // subscriptions select existing
-          .mockReturnValueOnce(upsert) // subscriptions upsert
+          .mockReturnValueOnce(write) // subscriptions write
           .mockReturnValueOnce(query({ data: { email_opt_out: true }, error: null })) // profiles
           .mockReturnValueOnce(query({ error: null })), // stripe_events mark processed
       };
@@ -731,12 +802,11 @@ describe("/api/stripe/webhook", () => {
       const response = await POST(request());
 
       expect(response.status).toBe(200);
-      expect(upsert.upsert).toHaveBeenCalledWith(
+      expect(write.insert).toHaveBeenCalledWith(
         expect.objectContaining({
           status,
           current_period_end: new Date(1_777_000_000 * 1000).toISOString(),
         }),
-        { onConflict: "user_id" },
       );
     });
 
@@ -750,14 +820,14 @@ describe("/api/stripe/webhook", () => {
         makeSubscription({ metadata: { user_id: "user_1" }, status: "active" }),
       );
 
-      const upsert = query({ error: null });
+      const write = query({ error: null });
       const admin = {
         auth: { admin: { getUserById: vi.fn() } },
         from: vi
           .fn()
           .mockReturnValueOnce(query({ error: null }))
           .mockReturnValueOnce(query({ data: null, error: null }))
-          .mockReturnValueOnce(upsert)
+          .mockReturnValueOnce(write)
           .mockReturnValueOnce(
             query({
               data: { locale: "en", email_opt_out: true, email_unsubscribe_token: "tok_1" },

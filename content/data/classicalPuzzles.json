@@ -428,10 +428,10 @@
       "ko": "흑선활"
     },
     "solutionNote": {
-      "en": "[SYSTEM ANCHOR] Black (4,1) is the vital point because it exploits the shortage of liberties (damezumari) of the White stones at (1,1) and (3,1). By occupying this point, Black ensures that both White stones share their final liberty at (2,1); if White attempts to connect at (2,1), the entire group is captured immediately due to self-atari. Obvious alternatives like (2,1) are less efficient because they allow White to potentially expand liberties or threaten the Black string by occupying (4,1).",
-      "zh": "[SYSTEM ANCHOR] 黑棋在 (4,1) 提吃是此形的关键要点，因为这一手利用了白棋 (1,1) 和 (3,1) 两子的气紧。占据此点后，白棋两子仅剩 (2,1) 这一条公气，如果白棋试图在 (2,1) 连接，则会因为自填满气（自提）而被黑棋全部吃掉。如果黑棋先走 (2,1) 等其他位置，白棋可能会通过占据 (4,1) 来增加气数，从而威胁黑棋整块棋的生存。",
-      "ja": "[SYSTEM ANCHOR] 黒の (4,1) が急所である理由は、白の (1,1) と (3,1) におけるダメ詰まりの形を突いているためです。この地点を占めることで、白の二子は (2,1) の一力のみを共有する形となり、もし白が (2,1) に打って繋ごうとしても自ら打ち欠いて即座に取られてしまいます。(2,1) などの他の場所に打ってしまうと、白に (4,1) と打たれてダメを伸ばされる余地を与えるため失敗となります。",
-      "ko": "[SYSTEM ANCHOR] 흑이 (4,1)에 두는 수가 급소인 이유는 백 돌 (1,1)과 (3,1)의 자충을 이용하기 때문입니다. 이 수로 인해 백 두 점은 (2,1)이라는 마지막 공통 활로만 남게 되며, 만약 백이 (2,1)으로 연결하려고 시도한다면 스스로 활로를 메우는 자충이 되어 즉시 전체가 잡히게 됩니다. 만약 흑이 (2,1)을 먼저 두는 등의 실수를 한다면 백이 (4,1)을 차지해 활로를 늘릴 수 있기 때문에 실패입니다."
+      "en": "[SYSTEM ANCHOR] Play (4,1) first. It captures nothing yet. Both white stones now have just one liberty, at (2,1). White cannot connect there because that would leave the group without liberties and capture nothing. If White plays (1,3), Black takes both stones at (2,1), making eyes at (1,1) and (3,1).",
+      "zh": "[SYSTEM ANCHOR] 黑先下 (4,1)，这手不提子。两颗白子都只剩 (2,1) 这一口气，白不能在这里接，因为接上后整块白棋无气，也提不掉黑棋。如果白在 (1,3) 收气，黑就在 (2,1) 提掉两子，留下 (1,1) 和 (3,1) 两只真眼。",
+      "ja": "[SYSTEM ANCHOR] 黒はまず (4,1)。この手ではまだ取れません。白二子のダメはどちらも (2,1) だけです。白がそこにつなぐと黒を取れず、自分のダメがなくなるため打てません。白が (1,3) に詰めれば、黒は (2,1) で二子を取り、(1,1) と (3,1) に二眼ができます。",
+      "ko": "[SYSTEM ANCHOR] 흑은 먼저 (4,1)에 둡니다. 아직 따내는 돌은 없습니다. 백 두 점은 모두 (2,1)에만 활로가 남습니다. 백이 여기에 이으면 흑을 잡지 못하고 자신의 활로가 없어지므로 둘 수 없습니다. 백이 (1,3)으로 활로를 좁히면 흑은 (2,1)에서 두 점을 따내고 (1,1)과 (3,1)에 두 집을 만듭니다."
     },
     "isCurated": false,
     "source": "Classical Go Problems (Beginner)",
@@ -459,10 +459,10 @@
           }
         ],
         "note": {
-          "zh": "错在选择先在 (2,1) 落子，这会给白棋在 (4,1) 增加气数的机会以威胁黑棋，错失了直接占据 (4,1) 利用对方气紧提吃的急所。",
-          "en": "Playing (2,1) gives the opponent a chance to expand liberties at (4,1), missing the key capture at (4,1) that exploits White's short liberties.",
-          "ja": "(2,1) は相手に (4,1) と打ってダメを伸ばす余裕を与える緩着です。ダメ詰まりを突いて (4,1) に打って抜く急所を逃しています。",
-          "ko": "(2,1)은 상대에게 (4,1)을 차지하여 활로를 늘릴 기회를 주는 실착입니다. 자충을 이용해 (4,1)으로 직접 따내는 요처를 놓쳤습니다."
+          "zh": "黑先下 (2,1) 只能提掉角上一子。白随即在 (4,1) 接回另一子，黑就失去了同时提两子做眼的机会。",
+          "en": "Black at (2,1) takes only the corner stone. White can then connect the other stone at (4,1), denying Black the chance to capture both and make two eyes.",
+          "ja": "先に黒が (2,1) に打つと、隅の一子しか取れません。白は (4,1) で残りの一子をつなぎ、黒は二子を取って二眼を作る機会を逃します。",
+          "ko": "흑이 (2,1)에 먼저 두면 귀의 한 점만 잡습니다. 백이 (4,1)에 두어 다른 한 점을 연결하면 흑은 두 점을 함께 잡아 두 집을 만들 기회를 잃습니다."
         }
       }
     ]

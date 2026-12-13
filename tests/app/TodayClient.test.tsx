@@ -69,6 +69,33 @@ describe("TodayClient keyboard support", () => {
     );
   });
 
+  it("labels the start and submission from the same shared link", async () => {
+    const original = window.location.href;
+    try {
+      window.history.replaceState(null, "", "/en/puzzles/cld-001?via=share");
+      const { container } = render(
+        <LocaleProvider initialLocale="en">
+          <TodayClient puzzle={puzzle} />
+        </LocaleProvider>,
+      );
+      expect(trackMock).toHaveBeenCalledWith(
+        "puzzle_started",
+        expect.objectContaining({ entryChannel: "share", source: "library" }),
+      );
+      window.history.replaceState(null, "", "/en/puzzles/cld-001");
+      fireEvent.keyDown(container.querySelector('[tabindex="0"]')!, { key: "Enter" });
+      fireEvent.click(screen.getByRole("button", { name: "Confirm move" }));
+      await waitFor(() =>
+        expect(trackMock).toHaveBeenCalledWith(
+          "puzzle_solved",
+          expect.objectContaining({ entryChannel: "share", source: "library" }),
+        ),
+      );
+    } finally {
+      window.history.replaceState(null, "", original);
+    }
+  });
+
   it("lets the board select a move with Enter and clears it with R", async () => {
     const { container } = render(
       <LocaleProvider initialLocale="en">

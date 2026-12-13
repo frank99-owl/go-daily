@@ -3,6 +3,7 @@ import { describe, expect, it, beforeEach, vi } from "vitest";
 
 import { StatsClient } from "@/app/[locale]/stats/StatsClient";
 import { LocaleProvider } from "@/lib/i18n/i18n";
+import { replaceAttempts } from "@/lib/storage/storage";
 import type { PuzzleSummary } from "@/types";
 
 const trackMock = vi.hoisted(() => vi.fn());
@@ -59,6 +60,7 @@ describe("StatsClient", () => {
       value: createStorage(),
       writable: true,
     });
+    replaceAttempts([]);
   });
 
   it("shows backup controls even when there are no records", async () => {
@@ -191,6 +193,8 @@ describe("StatsClient", () => {
       expect(screen.getByText("Training focus")).toBeInTheDocument();
     });
 
+    expect(screen.getByText("Puzzles solved").nextElementSibling).toHaveTextContent(/^1$/);
+    expect(screen.getByRole("link", { name: "Open review" })).toHaveAttribute("href", "/en/review");
     expect(screen.getByText("Life & Death · 1")).toBeInTheDocument();
     expect(screen.getByText("Shape reading · 2")).toBeInTheDocument();
     expect(screen.getByText("1/4 correct · 25%")).toBeInTheDocument();

@@ -4,10 +4,7 @@
 import type Stripe from "stripe";
 
 import { sendPaymentFailedEmail, sendSubscriptionStartedEmail } from "@/lib/email";
-import { DEFAULT_LOCALE, isLocale, localePath } from "@/lib/i18n/localePath";
-import { absoluteUrl } from "@/lib/siteUrl";
-import { getStripeClient } from "@/lib/stripe/server";
-import { getStringId } from "@/lib/stripe/stripeWebhookHelpers";
+import { DEFAULT_LOCALE, isLocale } from "@/lib/i18n/localePath";
 import { createServiceClient } from "@/lib/supabase/service";
 import type { Locale } from "@/types";
 
@@ -107,20 +104,15 @@ export async function sendSubscriptionStartedNotice({
 
 export async function sendPaymentFailedNotice({
   admin,
-  stripe,
   sub,
 }: {
   admin: ReturnType<typeof createServiceClient>;
-  stripe: ReturnType<typeof getStripeClient>;
   sub: Stripe.Subscription;
 }): Promise<void> {
   const userId = sub.metadata?.user_id;
   if (!userId) return;
 
   try {
-    const customerId = getStringId(sub.customer);
-    if (!customerId) return;
-
     const contact = await loadSubscriptionEmailContact({
       admin,
       userId,
@@ -128,15 +120,9 @@ export async function sendPaymentFailedNotice({
     });
     if (!contact) return;
 
-    const portal = await stripe.billingPortal.sessions.create({
-      customer: customerId,
-      return_url: absoluteUrl(localePath(contact.locale, "/account")),
-    });
-
     await sendPaymentFailedEmail({
       to: contact.email,
       locale: contact.locale,
-      portalUrl: portal.url,
       unsubscribeToken: contact.unsubscribeToken,
     });
   } catch (error) {

@@ -48,7 +48,8 @@ export default function AboutPage() {
   const bodyClassName =
     "text-base font-[family-name:var(--font-sans)] font-light leading-relaxed text-white/70 space-y-4";
   const listItemClassName = "pl-6 border-l border-white/10 space-y-2";
-  const listTitleClassName = "text-white/90 font-medium block";
+  const sourceClassName =
+    "mt-2 inline-block text-sm text-white/70 underline decoration-white/30 underline-offset-4 hover:text-accent focus-visible:text-accent";
 
   return (
     <main className="min-h-screen bg-paper text-white/90 selection:bg-white/10 relative overflow-hidden">
@@ -157,38 +158,38 @@ export default function AboutPage() {
           </motion.section>
 
           {/* Section 3: AI Era */}
-          <motion.section variants={itemVariants} className={sectionClassName}>
+          <motion.section
+            id="ai-and-practice"
+            variants={itemVariants}
+            className={sectionClassName + " scroll-mt-24"}
+          >
             <h2 className={headingClassName} style={titleStyle}>
               {t.about.section3Title}
             </h2>
             <div className={bodyClassName}>
               <p>{t.about.section3Text1}</p>
-              <div className="space-y-8 mt-4">
+              <div className="space-y-8">
                 <div className={listItemClassName}>
-                  <span className={listTitleClassName}>
-                    {t.about.section3Text2.includes("：")
-                      ? t.about.section3Text2.split("：")[0]
-                      : t.about.section3Text2.split(": ")[0]}
-                  </span>
-                  <p>
-                    {t.about.section3Text2.includes("：")
-                      ? t.about.section3Text2.split("：")[1]
-                      : t.about.section3Text2.split(": ")[1]}
-                  </p>
+                  <p>{t.about.section3Text2}</p>
+                  <a
+                    className={sourceClassName}
+                    href="https://a16z.com/podcast/openai-ceo-on-where-ai-takes-us-next/"
+                  >
+                    {t.about.altmanInterview}
+                  </a>
                 </div>
                 <div className={listItemClassName}>
-                  <span className={listTitleClassName}>
-                    {t.about.section3Text3.includes("：")
-                      ? t.about.section3Text3.split("：")[0]
-                      : t.about.section3Text3.split(": ")[0]}
-                  </span>
-                  <p>
-                    {t.about.section3Text3.includes("：")
-                      ? t.about.section3Text3.split("：")[1]
-                      : t.about.section3Text3.split(": ")[1]}
-                  </p>
+                  <p>{t.about.section3Text3}</p>
+                  <a
+                    className={sourceClassName}
+                    href="https://time.com/article/2026/12/10/person-of-the-year-2026-dario-amodei/"
+                  >
+                    {t.about.amodeiInterview}
+                  </a>
                 </div>
               </div>
+              <p>{t.about.practiceReflection}</p>
+              <p className="italic text-white/80">{t.about.practiceQuestion}</p>
             </div>
           </motion.section>
 

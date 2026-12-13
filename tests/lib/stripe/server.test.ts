@@ -84,6 +84,12 @@ describe("prices and plans", () => {
     vi.stubEnv("STRIPE_PRO_YEARLY_PRICE_ID", "price_yearly");
   });
 
+  it("rejects identical monthly and yearly prices", async () => {
+    vi.stubEnv("STRIPE_PRO_YEARLY_PRICE_ID", "price_monthly");
+    const { getProPriceId } = await freshModule();
+    expect(() => getProPriceId("monthly")).toThrow(/distinct/);
+  });
+
   it("maps each interval to its plan", async () => {
     const { intervalToPlan } = await freshModule();
     expect(intervalToPlan("monthly")).toBe("pro_monthly");

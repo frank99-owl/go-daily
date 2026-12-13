@@ -11,6 +11,7 @@ import { useCurrentUser } from "@/lib/auth/auth";
 import { useLocale } from "@/lib/i18n/i18n";
 import { localePath } from "@/lib/i18n/localePath";
 import { track } from "@/lib/posthog/events";
+import { puzzleEntry } from "@/lib/posthog/puzzleEntry";
 import { type OnboardingLevel, ONBOARDING_LEVELS } from "@/lib/puzzle/onboardingLevels";
 import {
   saveOnboardingPreference,
@@ -57,6 +58,7 @@ export function TodayClient({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [randomError, setRandomError] = useState<string | null>(null);
   const [hintIndex, setHintIndex] = useState(0);
+  const entryRef = useRef<ReturnType<typeof puzzleEntry>>({});
   const startedAtRef = useRef(0);
   const startedTrackedRef = useRef<string | null>(null);
   const firstMoveTrackedRef = useRef(false);
@@ -75,9 +77,11 @@ export function TodayClient({
 
     if (startedTrackedRef.current === puzzle.id) return;
     startedTrackedRef.current = puzzle.id;
+    entryRef.current = source === "library" ? puzzleEntry(window.location.search) : {};
     if (mode === "onboarding")
       track("onboarding_started", { locale, level: onboardingLevel, source: "onboarding" });
     track("puzzle_started", {
+      ...entryRef.current,
       locale,
       source,
       tag: puzzle.tag,
@@ -162,6 +166,7 @@ export function TodayClient({
     }
 
     track("puzzle_solved", {
+      ...entryRef.current,
       locale,
       result: data.correct ? "correct" : "wrong",
       durationMs: Date.now() - startedAtRef.current,

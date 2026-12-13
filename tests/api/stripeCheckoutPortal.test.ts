@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   checkoutSessionCreate: vi.fn(),
+  list: vi.fn(),
+  adminFrom: vi.fn(),
   createClient: vi.fn(),
   getUser: vi.fn(),
   portalSessionCreate: vi.fn(),
@@ -15,8 +17,12 @@ vi.mock("@/lib/supabase/server", () => ({
   createClient: mocks.createClient,
 }));
 
+vi.mock("@/lib/supabase/service", () => ({
+  createServiceClient: () => ({ from: mocks.adminFrom }),
+}));
 vi.mock("@/lib/stripe/server", () => ({
   getStripeClient: () => ({
+    subscriptions: { list: mocks.list },
     checkout: { sessions: { create: mocks.checkoutSessionCreate } },
     billingPortal: { sessions: { create: mocks.portalSessionCreate } },
   }),
@@ -81,7 +87,31 @@ describe("Stripe subscription API routes", () => {
       auth: { getUser: mocks.getUser },
       from: mocks.subscriptionQuery,
     });
+    mocks.list.mockResolvedValue({ data: [], has_more: false });
+    mocks.adminFrom.mockImplementation((table: string) => {
+      if (table === "subscriptions") return mocks.subscriptionQuery();
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        is: () => chain,
+        maybeSingle: () => Promise.resolve({ data: null, error: null }),
+        insert: () => ({
+          select: () => ({
+            single: async () => ({ data: { attempt_id: "attempt1" }, error: null }),
+          }),
+        }),
+        update: () => ({ ...chain, eq: () => written }),
+      };
+      const written = {
+        eq: () => written,
+        is: () => written,
+        select: () => written,
+        maybeSingle: async () => ({ data: { attempt_id: "attempt1" }, error: null }),
+      };
+      return chain;
+    });
     mocks.checkoutSessionCreate.mockResolvedValue({
+      id: "cs_1",
       url: "https://checkout.stripe.test/session_1",
     });
     mocks.portalSessionCreate.mockResolvedValue({
@@ -121,6 +151,7 @@ describe("Stripe subscription API routes", () => {
             metadata: { user_id: "user_1", plan: "pro_monthly" },
           },
         }),
+        { idempotencyKey: "checkout:attempt1", maxNetworkRetries: 2 },
       );
     });
 
@@ -171,7 +202,14 @@ describe("Stripe subscription API routes", () => {
 
     it("reuses an existing Stripe customer for a lapsed subscription", async () => {
       mocks.subscriptionQuery.mockReturnValue(
-        query({ data: { status: "canceled", stripe_customer_id: "cus_existing" }, error: null }),
+        query({
+          data: {
+            status: "canceled",
+            stripe_customer_id: "cus_existing",
+            stripe_subscription_id: "sub_prev",
+          },
+          error: null,
+        }),
       );
 
       const response = await checkoutPOST(
@@ -188,17 +226,25 @@ describe("Stripe subscription API routes", () => {
           line_items: [{ price: "price_yearly", quantity: 1 }],
           metadata: { user_id: "user_1", plan: "pro_yearly" },
         }),
+        { idempotencyKey: "checkout:attempt1", maxNetworkRetries: 2 },
       );
       expect(mocks.checkoutSessionCreate.mock.calls[0][0]).not.toHaveProperty("customer_email");
     });
 
     // The trial is once per account: without this a user could cancel inside
     // the trial and check out again for another one, indefinitely.
-    it.each(["canceled", "incomplete_expired", "unpaid"])(
+    it.each(["canceled", "incomplete_expired"])(
       "starts no second trial for an account whose subscription is %s",
       async (status) => {
         mocks.subscriptionQuery.mockReturnValue(
-          query({ data: { status, stripe_customer_id: "cus_existing" }, error: null }),
+          query({
+            data: {
+              status,
+              stripe_customer_id: "cus_existing",
+              stripe_subscription_id: "sub_prev",
+            },
+            error: null,
+          }),
         );
 
         const response = await checkoutPOST(
@@ -227,6 +273,41 @@ describe("Stripe subscription API routes", () => {
 
       expect(response.status).toBe(500);
       await expect(response.json()).resolves.toEqual({ error: "subscription_lookup_failed" });
+      expect(mocks.checkoutSessionCreate).not.toHaveBeenCalled();
+    });
+
+    it("blocks a lapsed Pro account while Stripe may still collect payment", async () => {
+      mocks.subscriptionQuery.mockReturnValue(
+        query({
+          data: {
+            status: "past_due",
+            current_period_end: "2021-01-01",
+            stripe_customer_id: "cus_existing",
+          },
+        }),
+      );
+      const res = await checkoutPOST(
+        postRequest({ path: "/api/stripe/checkout", body: { interval: "monthly" } }),
+      );
+      expect(res.status).toBe(409);
+      expect(mocks.checkoutSessionCreate).not.toHaveBeenCalled();
+    });
+
+    it("blocks a delayed webhook when Stripe still has an open subscription", async () => {
+      mocks.subscriptionQuery.mockReturnValue(
+        query({
+          data: {
+            status: "canceled",
+            stripe_customer_id: "cus_existing",
+            stripe_subscription_id: "sub_prev",
+          },
+        }),
+      );
+      mocks.list.mockResolvedValue({ data: [{ status: "unpaid" }] });
+      const res = await checkoutPOST(
+        postRequest({ path: "/api/stripe/checkout", body: { interval: "monthly" } }),
+      );
+      expect(res.status).toBe(409);
       expect(mocks.checkoutSessionCreate).not.toHaveBeenCalled();
     });
 

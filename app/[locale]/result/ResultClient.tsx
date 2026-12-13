@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { GoBoard } from "@/components/GoBoard";
 import { LocalizedLink } from "@/components/LocalizedLink";
@@ -336,19 +336,19 @@ export function ResultClient({
   const understandingCopy = resultUnderstanding
     ? t.result.understanding.reasons[resultUnderstanding.id]
     : null;
-  const recommendationAttempts = allAttempts.length > 0 ? allAttempts : attempt ? [attempt] : [];
-  const nextRecommendation = getNextRecommendation({
-    puzzle: {
-      id: puzzle.id,
-      difficulty: puzzle.difficulty,
-      tag: puzzle.tag,
-    },
-    correct,
-    mistakeReasonId: resultUnderstanding?.id ?? null,
-    attempts: recommendationAttempts,
-    summaries: summaries ?? undefined,
-    onboardingLevel: source === "onboarding" ? (onboardingLevel ?? null) : null,
-  });
+  const mistakeReasonId = resultUnderstanding?.id ?? null;
+  const nextRecommendation = useMemo(
+    () =>
+      getNextRecommendation({
+        puzzle,
+        correct,
+        mistakeReasonId,
+        attempts: allAttempts.length > 0 ? allAttempts : attempt ? [attempt] : [],
+        summaries: summaries ?? undefined,
+        onboardingLevel: source === "onboarding" ? (onboardingLevel ?? null) : null,
+      }),
+    [puzzle, correct, mistakeReasonId, allAttempts, attempt, summaries, source, onboardingLevel],
+  );
   const recommendationCopy = t.result.nextRecommendation.reasons[nextRecommendation.reasonId];
   const nextPracticeLabel =
     nextPuzzlePending || summaries === null
@@ -358,7 +358,12 @@ export function ResultClient({
         : nextRecommendation.difficultyHint === "step-down"
           ? t.result.nextRecommendation.cta.stepDown
           : nextRecommendation.targetTag
-            ? t.result.nextRecommendation.cta.sameTopic
+            ? nextRecommendation.targetTag === puzzle.tag
+              ? t.result.nextRecommendation.cta.sameTopic
+              : t.result.nextRecommendation.cta.topic.replace(
+                  "{{tag}}",
+                  t.tags[nextRecommendation.targetTag],
+                )
             : t.result.nextRecommendation.cta.sameLevel;
   const coachPrompts = [
     t.result.coachPromptMainLine,
@@ -373,10 +378,10 @@ export function ResultClient({
   const correctCount = history.filter((a) => a.correct).length;
   const wrongCount = totalAttempts - correctCount;
   const nextRecommendationType: RecommendationType = nextRecommendation.targetTag
-    ? "same-topic"
-    : nextRecommendation.difficultyHint === "step-up"
-      ? "step-up"
-      : "same-level";
+    ? nextRecommendation.targetTag === puzzle.tag
+      ? "same-topic"
+      : "weak-topic"
+    : nextRecommendation.difficultyHint;
 
   useEffect(() => {
     if (!attempt || resultViewedTrackedRef.current) return;

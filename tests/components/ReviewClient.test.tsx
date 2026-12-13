@@ -53,6 +53,22 @@ describe("ReviewClient", () => {
     trackMock.mockReset();
   });
 
+  it("reopens a solved puzzle on a later miss, even with unordered history", async () => {
+    vi.mocked(loadAttempts).mockReturnValue([
+      wrongAttempt("again", 3000),
+      { ...wrongAttempt("cleared", 2000), correct: true },
+      { ...wrongAttempt("again", 1000), correct: true },
+      wrongAttempt("cleared", 1000),
+    ]);
+    render(
+      <LocaleProvider initialLocale="en">
+        <ReviewClient summaries={[summary("again", "Try again"), summary("cleared", "Done")]} />
+      </LocaleProvider>,
+    );
+    expect(await screen.findByText("Try again")).toBeInTheDocument();
+    expect(screen.queryByText("Done")).toBeNull();
+  });
+
   it("caps Free review at the configured limit and shows an upgrade CTA", async () => {
     const summaries = Array.from({ length: 25 }, (_, index) =>
       summary(`puzzle-${index}`, `Puzzle ${index}`),
@@ -107,8 +123,32 @@ describe("ReviewClient", () => {
 
     expect(await screen.findByText("Today's review summary")).toBeInTheDocument();
     expect(screen.getByText("Due now")).toBeInTheDocument();
-    expect(screen.getByText("Backlog")).toBeInTheDocument();
+    expect(screen.getByText("Cleared")).toBeInTheDocument();
     expect(screen.getByText(/Start with/)).toHaveTextContent("Life & Death");
+  });
+
+  it("filters the visible queue and changes the starting puzzle without counting another page view", async () => {
+    const summaries = [
+      summary("old", "Hidden", "opening"),
+      summary("a", "A", "life-death"),
+      summary("b", "B", "tesuji"),
+      summary("c", "C", "life-death"),
+    ];
+    vi.mocked(loadAttempts).mockReturnValue(summaries.map((p, i) => wrongAttempt(p.id, i + 1)));
+    render(
+      <LocaleProvider initialLocale="en">
+        <ReviewClient summaries={summaries} viewerPlan="free" freeLimit={3} />
+      </LocaleProvider>,
+    );
+    const start = await screen.findByRole("link", { name: "Start review" });
+    expect(start).toHaveAttribute("href", "/en/puzzles/c");
+    expect(screen.queryByRole("button", { name: /Opening/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Tesuji/ }));
+    expect(start).toHaveAttribute("href", "/en/puzzles/b");
+    expect(screen.queryByText("C")).toBeNull();
+    expect(trackMock.mock.calls.filter(([event]) => event === "review_page_viewed")).toHaveLength(
+      1,
+    );
   });
 
   it("keeps the empty state stable with no local attempts", async () => {
@@ -122,7 +162,25 @@ describe("ReviewClient", () => {
 
     expect(await screen.findByText("Today's review summary")).toBeInTheDocument();
     expect(screen.getByText("No mistakes to review — keep it up!")).toBeInTheDocument();
-    expect(screen.getByText("No clear weak topic yet.")).toBeInTheDocument();
+    expect(screen.getByRole("link")).toHaveAttribute("href", "/en/today");
+  });
+
+  it("keeps long lists accessible in batches and resets when a filter changes", async () => {
+    const summaries = Array.from({ length: 26 }, (_, i) =>
+      summary(String(i), `Item ${i}`, i === 0 ? "tesuji" : "opening"),
+    );
+    vi.mocked(loadAttempts).mockReturnValue(summaries.map((p, i) => wrongAttempt(p.id, i + 1)));
+    render(
+      <LocaleProvider initialLocale="en">
+        <ReviewClient summaries={summaries} />
+      </LocaleProvider>,
+    );
+    const more = await screen.findByRole("button", { name: "Show more" });
+    expect(screen.queryByText("Item 0")).toBeNull();
+    fireEvent.click(more);
+    expect(screen.getByText("Item 0")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Opening/ }));
+    expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
   });
 
   it("uses server-provided SRS cards for Pro review", async () => {
@@ -134,6 +192,9 @@ describe("ReviewClient", () => {
         <ReviewClient
           summaries={summaries}
           viewerPlan="pro"
+          reviewDay="2026-04-24"
+          timeZone="Asia/Singapore"
+          now={new Date("2026-04-23T10:00:00Z")}
           srsItems={[
             {
               puzzleId: "puzzle-2",
@@ -141,7 +202,7 @@ describe("ReviewClient", () => {
               intervalDays: 0,
               easeFactor: 2.18,
               lastReviewedAt: "2026-04-24T00:00:00.000Z",
-              lastAttemptedMs: 2_000,
+              lastAttemptedMs: Date.parse("2026-04-23T17:00:00Z"),
               attemptCount: 1,
             },
           ]}
@@ -150,7 +211,9 @@ describe("ReviewClient", () => {
     );
 
     expect(await screen.findByText("SRS due")).toBeInTheDocument();
-    expect(screen.getByText("Pro spaced review: puzzles due today")).toBeInTheDocument();
+    expect(screen.getByText("Spaced review for puzzles due today or earlier")).toBeInTheDocument();
+    expect(screen.getByText("Overdue").nextElementSibling).toHaveTextContent(/^0$/);
+    expect(screen.getByText(/Apr 24/)).toBeInTheDocument();
     expect(screen.queryByText("Local wrong")).toBeNull();
     expect(trackMock).toHaveBeenCalledWith("review_page_viewed", {
       locale: "en",

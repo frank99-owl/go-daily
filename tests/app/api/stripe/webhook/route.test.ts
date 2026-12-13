@@ -64,7 +64,6 @@ describe("Stripe Webhook Idempotency", () => {
       lt: vi.fn().mockReturnThis(),
       select: vi.fn().mockReturnThis(),
       maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
-      upsert: vi.fn().mockResolvedValue({ error: null }),
     };
 
     mockAdmin = {
@@ -102,12 +101,11 @@ describe("Stripe Webhook Idempotency", () => {
       }),
     );
     // Verify it updated subscription
-    expect(mockAdmin.from().upsert).toHaveBeenCalledWith(
+    expect(mockAdmin.from().insert).toHaveBeenCalledWith(
       expect.objectContaining({
         stripe_subscription_id: "sub_123",
         user_id: "user_1",
       }),
-      expect.any(Object),
     );
     // Verify it marked event as processed
     expect(mockAdmin.from().update).toHaveBeenCalledWith(
@@ -136,8 +134,8 @@ describe("Stripe Webhook Idempotency", () => {
     const body = await res.json();
 
     expect(body).toEqual({ ok: true, duplicate: true });
-    // Should NOT have called upsert on subscriptions since it's duplicate
-    expect(mockAdmin.from().upsert).not.toHaveBeenCalled();
+    // Should NOT have called insert on subscriptions since it's duplicate
+    expect(mockAdmin.from().insert).toHaveBeenCalledTimes(1);
   });
 
   it("handles in-progress event gracefully (returns 503)", async () => {
@@ -165,7 +163,7 @@ describe("Stripe Webhook Idempotency", () => {
     const body = await res.json();
     expect(body).toEqual({ error: "event_in_progress" });
 
-    expect(mockAdmin.from().upsert).not.toHaveBeenCalled();
+    expect(mockAdmin.from().insert).toHaveBeenCalledTimes(1);
   });
 
   it("re-claims a stale in-progress event", async () => {
@@ -192,6 +190,6 @@ describe("Stripe Webhook Idempotency", () => {
 
     // Successfully reclaimed and processed
     expect(body).toEqual({ ok: true });
-    expect(mockAdmin.from().upsert).toHaveBeenCalled(); // Should process the subscription
+    expect(mockAdmin.from().insert).toHaveBeenCalledTimes(2); // Should process the subscription
   });
 });

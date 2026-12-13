@@ -6,6 +6,37 @@ import type { AttemptRecord, PuzzleStatus } from "@/types";
  * can be unit-tested without touching `window`.
  */
 
+/** Library badges retain lifetime solves. Review follows the latest result,
+ * even after a previous solve. Sync and imports may arrive out of order. */
+export function indexAttempts(attempts: AttemptRecord[]) {
+  const index = new Map<
+    string,
+    {
+      latest: AttemptRecord;
+      count: number;
+      solved: boolean;
+      missed: boolean;
+    }
+  >();
+  for (const attempt of attempts) {
+    const entry = index.get(attempt.puzzleId);
+    if (!entry) {
+      index.set(attempt.puzzleId, {
+        latest: attempt,
+        count: 1,
+        solved: attempt.correct,
+        missed: !attempt.correct,
+      });
+      continue;
+    }
+    entry.count++;
+    entry.solved ||= attempt.correct;
+    entry.missed ||= !attempt.correct;
+    if (attempt.solvedAtMs > entry.latest.solvedAtMs) entry.latest = attempt;
+  }
+  return index;
+}
+
 /** Derive the three-state status for a single puzzle. */
 export function getStatusFor(puzzleId: string, attempts: AttemptRecord[]): PuzzleStatus {
   let hasAny = false;

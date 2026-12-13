@@ -35,10 +35,14 @@
     "section2Text2": "Against the cold, calculating logic of AlphaGo, Lee Sedol played the 'Divine Move'—a wedge at L11. It was a move the algorithm had deemed a 1-in-10,000 statistical anomaly.",
     "section2Text3": "In that moment, Lee Sedol proved that even on a finite board, there exists a beauty and spirit that cannot be reduced to binary code or probability.",
     "section2Text4": "go-daily carries this spirit. We encourage you to seek your own 'Divine Move'—not just the safest play, but the one that resonates with your own intuition and sparks joy in discovery.",
-    "section3Title": "3. Human Opportunity: Seeking the Way",
-    "section3Text1": "Now that machines have surpassed us in skill, the meaning of Go has returned to its essence: a path for self-cultivation.",
-    "section3Text2": "From Conquest to Contemplation: Go is no longer a battle to be won against an opponent, but a dialogue with oneself. It is a tool for Inner Peace and a mirror for honing focus and resilience.",
-    "section3Text3": "Symbiosis: We do not compete with machines; we learn from their vastness to expand our own horizons. go-daily is a bridge between human intuition and artificial wisdom—a ladder to higher truths.",
+    "section3Title": "3. What are those five minutes for?",
+    "section3Text1": "An engine can show me the move in a second. Why spend five minutes looking for it? Two interviews about the pace of AI made me think again about what happens in that time.",
+    "section3Text2": "On the a16z podcast, Sam Altman spoke about a gap between the speed at which machines can work and the time it takes society to adapt.",
+    "section3Text3": "In a TIME interview, Dario Amodei described the cost of giving up a head start. Anthropic had put its next training run on hold to spend more time on alignment and security.",
+    "practiceReflection": "They were talking about the future of AI. I keep thinking about a single stone in puzzle #3. If I rush to make an eye in the corner, I miss the black stone with just one liberty left. As soon as I see the answer, it looks obvious. So I put the stones back, hide the answer, and try to read White’s reply on my own.",
+    "practiceQuestion": "That’s what I want those five minutes for. Tomorrow, I’d like to notice that stone before anyone points it out.",
+    "altmanInterview": "Sam Altman · OpenAI · a16z · Dec 6, 2026",
+    "amodeiInterview": "Dario Amodei · Anthropic · TIME · Dec 10, 2026",
     "section4Title": "4. A Note from the Developer",
     "section4Text1": "Hello, I'm Frank, the developer of go-daily.",
     "section4Text2": "I am a deep Go enthusiast myself, currently at Amateur 3-dan. As a fellow player, I know the frustration of the plateau; as a developer, I am exploring how technology can serve this ancient art.",
@@ -205,10 +209,11 @@
         "stepUp": "Try slightly harder",
         "stepDown": "Step back to consolidate",
         "sameTopic": "Practice same topic",
-        "loading": "Finding next puzzle…"
+        "loading": "Finding next puzzle…",
+        "topic": "Practice {{tag}}"
       },
       "reviewCta": "Open review",
-      "reviewPrompt": "{{count}} unresolved mistake(s) are waiting in Review. You can keep practicing now and come back to them next.",
+      "reviewPrompt": "You still have {{count}} to review from your last attempts.",
       "reasons": {
         "onboarding-path": {
           "title": "Stay on this training path",
@@ -216,7 +221,7 @@
         },
         "correct-same-level": {
           "title": "Continue at this level",
-          "body": "You solved it after some resistance, so the next useful step is another puzzle at the same difficulty band."
+          "body": "Try another puzzle at this difficulty and look for the key move."
         },
         "correct-step-up": {
           "title": "Try a slightly harder puzzle",
@@ -305,11 +310,13 @@
   "share": {
     "title": "Share today's result",
     "download": "Download image",
-    "share": "Share"
+    "share": "Share",
+    "copy": "Copy puzzle link",
+    "copied": "Link copied"
   },
   "tags": {
     "life-death": "Life & Death",
-    "tesuji": "Basic",
+    "tesuji": "Tesuji",
     "endgame": "Endgame",
     "opening": "Opening"
   },
@@ -360,9 +367,9 @@
   },
   "review": {
     "title": "Review",
-    "subtitle": "Puzzles you haven't cracked yet",
+    "subtitle": "Puzzles you missed on your last attempt. Solve one to clear it.",
     "empty": "No mistakes to review — keep it up!",
-    "srsSubtitle": "Pro spaced review: puzzles due today",
+    "srsSubtitle": "Spaced review for puzzles due today or earlier",
     "emptySrs": "No review cards are due today.",
     "freeLimitNotice": "Free review shows the latest {{limit}} puzzles. Pro SRS can manage {{count}} more.",
     "freeLimitCta": "Upgrade to Pro",
@@ -371,15 +378,12 @@
     "insights": {
       "title": "Today's review summary",
       "dueNow": "Due now",
-      "backlog": "Backlog",
-      "weakTags": "Weak topics",
-      "noWeakTags": "No clear weak topic yet.",
-      "focusTitle": "What to practice first",
-      "focusWithTag": "Start with {{tag}} because your unresolved mistakes cluster there.",
-      "focusBacklog": "Clear the waiting review queue before jumping to harder puzzles.",
-      "focusClear": "No review pressure right now. Continue with a fresh puzzle.",
-      "whySrs": "Based on due SRS cards and your latest saved attempts.",
-      "whyLocal": "Based on unresolved mistakes saved on this device."
+      "backlog": "Overdue",
+      "cleared": "Cleared",
+      "focusWithTag": "Start with {{tag}}. Try your most recent miss first.",
+      "focusDue": "Start with {{tag}} from your due puzzles.",
+      "start": "Start review",
+      "more": "Show more"
     }
   },
   "pricing": {

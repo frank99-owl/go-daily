@@ -2,9 +2,10 @@ import { z } from "zod";
 
 import { createApiResponse, parseMutationBody } from "@/lib/apiHeaders";
 import { getClientIP } from "@/lib/clientIp";
-import { isProSubscriptionStatus } from "@/lib/entitlements";
 import { inferLocaleFromReferer, localePath } from "@/lib/i18n/localePath";
 import { checkRateLimit, createRateLimiter } from "@/lib/rateLimit";
+import { isTerminalSubscription } from "@/lib/stripe/billingStatus";
+import { openCheckout } from "@/lib/stripe/checkoutAttempt";
 import {
   getProPriceId,
   getStripeClient,
@@ -12,6 +13,7 @@ import {
   intervalToPlan,
 } from "@/lib/stripe/server";
 import { createClient as createServerSupabase } from "@/lib/supabase/server";
+import { createServiceClient } from "@/lib/supabase/service";
 import type { Locale } from "@/types";
 
 export const runtime = "nodejs";
@@ -24,7 +26,7 @@ const CheckoutRequestSchema = z.object({
 
 type ExistingSubscriptionRow = {
   status: string | null;
-  current_period_end: string | null;
+  stripe_subscription_id: string | null;
   stripe_customer_id: string | null;
 };
 
@@ -54,7 +56,13 @@ export async function POST(request: Request) {
 
   // Rate limit: 10 requests per minute per IP (payment abuse prevention)
   const ip = getClientIP(request);
-  const ipLimit = await checkRateLimit(rateLimiter, `checkout:${ip}`, "[stripe/checkout]");
+  const ipLimit = await checkRateLimit(
+    rateLimiter,
+    `checkout:${ip}`,
+    "[stripe/checkout]",
+    undefined,
+    false,
+  );
   if (ipLimit) return ipLimit;
 
   const supabase = await createServerSupabase();
@@ -70,6 +78,8 @@ export async function POST(request: Request) {
     rateLimiter,
     `checkout:user:${user.id}`,
     "[stripe/checkout]",
+    undefined,
+    false,
   );
   if (userLimit) return userLimit;
 
@@ -83,7 +93,7 @@ export async function POST(request: Request) {
 
   const { data: existingSubData, error: existingSubError } = await supabase
     .from("subscriptions")
-    .select("status, current_period_end, stripe_customer_id")
+    .select("status, stripe_subscription_id, stripe_customer_id")
     .eq("user_id", user.id)
     .maybeSingle();
 
@@ -96,11 +106,7 @@ export async function POST(request: Request) {
   }
 
   const existingSub = existingSubData as ExistingSubscriptionRow | null;
-  if (
-    isProSubscriptionStatus(existingSub?.status, {
-      currentPeriodEnd: existingSub?.current_period_end,
-    })
-  ) {
+  if (existingSub && !isTerminalSubscription(existingSub.status)) {
     return createApiResponse({ error: "already_subscribed" }, { status: 409 });
   }
   const existingCustomerId = existingSub?.stripe_customer_id?.trim() || null;
@@ -131,37 +137,60 @@ export async function POST(request: Request) {
   const trialDays = existingSub ? 0 : getStripeTrialDays();
 
   try {
-    const session = await stripe.checkout.sessions.create({
-      mode: "subscription",
-      line_items: [{ price: priceId, quantity: 1 }],
-      success_url: successUrl,
-      cancel_url: cancelUrl,
-      client_reference_id: user.id,
-      ...(existingCustomerId
-        ? { customer: existingCustomerId }
-        : { customer_email: user.email ?? undefined }),
-      metadata: {
-        user_id: user.id,
-        plan,
-      },
-      subscription_data: {
-        trial_period_days: trialDays > 0 ? trialDays : undefined,
-        metadata: {
-          user_id: user.id,
-          plan,
-        },
-      },
-    });
-
-    if (!session.url) {
-      console.error("[stripe/checkout] missing session.url", { userId: user.id });
-      return createApiResponse({ error: "checkout_unavailable" }, { status: 502 });
+    if (existingSub && (!existingCustomerId || !existingSub.stripe_subscription_id)) {
+      return createApiResponse({ error: "subscription_lookup_failed" }, { status: 503 });
     }
+    if (existingCustomerId) {
+      // A previous checkout may have completed while its webhook was delayed.
+      const subscriptions = await stripe.subscriptions.list({
+        customer: existingCustomerId,
+        status: "all",
+        limit: 100,
+      });
+      if (
+        subscriptions.has_more ||
+        subscriptions.data.some((sub) => !isTerminalSubscription(sub.status))
+      ) {
+        return createApiResponse({ error: "already_subscribed" }, { status: 409 });
+      }
+    }
+    const session = await openCheckout({
+      admin: createServiceClient(),
+      userId: user.id,
+      stripe,
+      linkedId: existingSub?.stripe_subscription_id ?? null,
+      priceId,
+      create: (idempotencyKey) =>
+        stripe.checkout.sessions.create(
+          {
+            mode: "subscription",
+            line_items: [{ price: priceId, quantity: 1 }],
+            success_url: successUrl,
+            cancel_url: cancelUrl,
+            client_reference_id: user.id,
+            ...(existingCustomerId
+              ? { customer: existingCustomerId }
+              : { customer_email: user.email ?? undefined }),
+            metadata: {
+              user_id: user.id,
+              plan,
+            },
+            subscription_data: {
+              trial_period_days: trialDays > 0 ? trialDays : undefined,
+              metadata: {
+                user_id: user.id,
+                plan,
+              },
+            },
+          },
+          { idempotencyKey, maxNetworkRetries: 2 },
+        ),
+    });
+    if (!session) return createApiResponse({ error: "checkout_pending" }, { status: 409 });
 
     return createApiResponse({ url: session.url });
-  } catch (error) {
-    const err = error as Error;
-    console.error("[stripe/checkout] failed", { userId: user.id, message: err.message });
+  } catch {
+    console.error("[stripe/checkout] failed");
     return createApiResponse({ error: "checkout_failed" }, { status: 502 });
   }
 }

@@ -1,5 +1,5 @@
 import { formatDateInTimeZone } from "@/lib/coach/coachQuota";
-import type { MistakeReasonId } from "@/lib/puzzle/mistakeReason";
+import { inferMistakeReason, type MistakeReasonId } from "@/lib/puzzle/mistakeReason";
 import { nextSrsCardForAttempt, type SrsCardState } from "@/lib/puzzle/srs";
 import type { createClient } from "@/lib/supabase/server";
 import type { PuzzleSummary } from "@/types";
@@ -41,19 +41,6 @@ export function sanitizeTimeZone(timeZone: string | null | undefined): string {
   }
 }
 
-function inferMistakeReason(summary: PuzzleSummary): MistakeReasonId {
-  switch (summary.tag) {
-    case "endgame":
-      return "endgame-value";
-    case "opening":
-      return "opening-direction";
-    case "tesuji":
-      return "shape-reading";
-    case "life-death":
-      return summary.difficulty <= 2 ? "liberty-counting" : "shape-reading";
-  }
-}
-
 function computeWeakReasons(
   attemptRows: AttemptRow[],
   summaryById: Map<string, PuzzleSummary>,
@@ -84,6 +71,34 @@ function fromSrsRow(row: SrsCardRow): SrsCardState {
   };
 }
 
+// Use the first page's count and advance by the rows actually returned.
+// A PostgREST installation may cap responses below our requested page size.
+async function readPages<T>(
+  table: string,
+  read: (
+    from: number,
+    to: number,
+  ) => PromiseLike<{
+    data: T[] | null;
+    error: unknown;
+    count: number | null;
+  }>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  let total = 0;
+  do {
+    const { data, error, count } = await read(rows.length, rows.length + 999);
+    if (error || !data) throw new Error(`[review] failed to read ${table}`);
+    if (rows.length === 0) {
+      if (count === null) throw new Error(`[review] missing count for ${table}`);
+      total = count;
+    }
+    if (data.length === 0 && rows.length < total) throw new Error(`[review] incomplete ${table}`);
+    rows.push(...data);
+  } while (rows.length < total);
+  return rows;
+}
+
 export async function syncAndReadDueSrsItems({
   supabase,
   userId,
@@ -99,31 +114,31 @@ export async function syncAndReadDueSrsItems({
 }): Promise<ReviewSrsItem[]> {
   const knownPuzzleIds = new Set(summaries.map((summary) => summary.id));
 
-  const [{ data: attemptRows, error: attemptErr }, { data: cardRows, error: cardErr }] =
-    await Promise.all([
+  const [attemptRows, cardRows] = await Promise.all([
+    readPages<AttemptRow>("attempts", (from, to) =>
       supabase
         .from("attempts")
-        .select("puzzle_id, correct, client_solved_at_ms")
+        .select("puzzle_id, correct, client_solved_at_ms", from === 0 ? { count: "exact" } : {})
         .eq("user_id", userId)
         .order("client_solved_at_ms", { ascending: true })
-        .limit(10_000),
+        .order("puzzle_id", { ascending: true })
+        .range(from, to),
+    ),
+    readPages<SrsCardRow>("srs_cards", (from, to) =>
       supabase
         .from("srs_cards")
-        .select("puzzle_id, ease_factor, interval_days, due_date, last_reviewed_at")
-        .eq("user_id", userId),
-    ]);
-
-  if (attemptErr) {
-    console.error("[review] failed to read attempts for SRS", attemptErr.message);
-    return [];
-  }
-  if (cardErr) {
-    console.error("[review] failed to read SRS cards", cardErr.message);
-    return [];
-  }
+        .select(
+          "puzzle_id, ease_factor, interval_days, due_date, last_reviewed_at",
+          from === 0 ? { count: "exact" } : {},
+        )
+        .eq("user_id", userId)
+        .order("puzzle_id", { ascending: true })
+        .range(from, to),
+    ),
+  ]);
 
   const cardsByPuzzle = new Map<string, SrsCardState>();
-  for (const row of (cardRows ?? []) as SrsCardRow[]) {
+  for (const row of cardRows) {
     if (!knownPuzzleIds.has(row.puzzle_id)) continue;
     cardsByPuzzle.set(row.puzzle_id, fromSrsRow(row));
   }
@@ -132,11 +147,11 @@ export async function syncAndReadDueSrsItems({
   const lastAttemptMsByPuzzle = new Map<string, number>();
   const changedPuzzleIds = new Set<string>();
 
-  for (const row of (attemptRows ?? []) as AttemptRow[]) {
+  for (const row of attemptRows) {
     if (!knownPuzzleIds.has(row.puzzle_id)) continue;
 
     const solvedAtMs = Number(row.client_solved_at_ms);
-    if (!Number.isFinite(solvedAtMs)) continue;
+    if (!Number.isFinite(solvedAtMs) || !Number.isFinite(new Date(solvedAtMs).getTime())) continue;
 
     attemptCountByPuzzle.set(row.puzzle_id, (attemptCountByPuzzle.get(row.puzzle_id) ?? 0) + 1);
     lastAttemptMsByPuzzle.set(
@@ -187,7 +202,7 @@ export async function syncAndReadDueSrsItems({
 
   // Compute weak areas from wrong attempts for prioritized sorting.
   const summaryById = new Map(summaries.map((s) => [s.id, s]));
-  const weakReasons = computeWeakReasons((attemptRows ?? []) as AttemptRow[], summaryById);
+  const weakReasons = computeWeakReasons(attemptRows, summaryById);
 
   return Array.from(cardsByPuzzle.entries())
     .filter(([puzzleId, card]) => knownPuzzleIds.has(puzzleId) && card.dueDate <= today)

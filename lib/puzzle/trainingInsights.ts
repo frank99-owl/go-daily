@@ -1,4 +1,5 @@
-import type { MistakeReasonId } from "@/lib/puzzle/mistakeReason";
+import { inferMistakeReason, type MistakeReasonId } from "@/lib/puzzle/mistakeReason";
+import { indexAttempts } from "@/lib/puzzle/puzzleStatus";
 import type { AttemptRecord, PuzzleSummary, PuzzleTag } from "@/types";
 
 export type TrainingInsightTag = {
@@ -21,6 +22,7 @@ export type TrainingTrendDay = {
 };
 
 export type TrainingInsights = {
+  solvedCount: number;
   attemptedCount: number;
   uniqueAttemptedCount: number;
   dueTodayCount: number;
@@ -67,38 +69,6 @@ function addDays(date: Date, days: number): Date {
   return next;
 }
 
-function latestAttemptByPuzzle(attempts: AttemptRecord[]): Map<string, AttemptRecord> {
-  const latest = new Map<string, AttemptRecord>();
-  for (const attempt of attempts) {
-    const existing = latest.get(attempt.puzzleId);
-    if (!existing || attempt.solvedAtMs > existing.solvedAtMs) {
-      latest.set(attempt.puzzleId, attempt);
-    }
-  }
-  return latest;
-}
-
-function hasWrongAttemptByPuzzle(attempts: AttemptRecord[]): Set<string> {
-  const wrong = new Set<string>();
-  for (const attempt of attempts) {
-    if (!attempt.correct) wrong.add(attempt.puzzleId);
-  }
-  return wrong;
-}
-
-function inferMistakeReason(summary: PuzzleSummary): MistakeReasonId {
-  switch (summary.tag) {
-    case "endgame":
-      return "endgame-value";
-    case "opening":
-      return "opening-direction";
-    case "tesuji":
-      return "shape-reading";
-    case "life-death":
-      return summary.difficulty <= 2 ? "liberty-counting" : "shape-reading";
-  }
-}
-
 function computeRecentTrend(attempts: AttemptRecord[], now: Date): TrainingInsights["recentTrend"] {
   const days = Array.from({ length: 7 }, (_, index) => ({
     date: dateKey(addDays(now, index - 6)),
@@ -132,10 +102,10 @@ export function getTrainingInsights({
   now = new Date(),
 }: TrainingInsightsInput): TrainingInsights {
   const summaryById = new Map(summaries.map((summary) => [summary.id, summary]));
-  const latestByPuzzle = latestAttemptByPuzzle(attempts);
-  const wrongPuzzleIds = hasWrongAttemptByPuzzle(attempts);
-  const latestWrong = Array.from(latestByPuzzle.values()).filter((attempt) => !attempt.correct);
-
+  const progress = indexAttempts(attempts);
+  const entries = Array.from(progress.values());
+  const available = entries.filter(({ latest }) => summaryById.has(latest.puzzleId));
+  const latestWrong = available.filter(({ latest }) => !latest.correct);
   const today = dateKey(now);
   const dueTodayCount = dueReviewItems
     ? dueReviewItems.filter((item) => item.dueDate <= today).length
@@ -148,7 +118,7 @@ export function getTrainingInsights({
     PuzzleTag,
     { wrongCount: number; attemptCount: number; correct: number }
   >();
-  for (const latest of latestByPuzzle.values()) {
+  for (const { latest } of available) {
     const summary = summaryById.get(latest.puzzleId);
     if (!summary) continue;
     const stat = tagStats.get(summary.tag) ?? { wrongCount: 0, attemptCount: 0, correct: 0 };
@@ -177,7 +147,7 @@ export function getTrainingInsights({
     .slice(0, 3);
 
   const reasonCounts = new Map<MistakeReasonId, number>();
-  for (const attempt of latestWrong) {
+  for (const { latest: attempt } of latestWrong) {
     const summary = summaryById.get(attempt.puzzleId);
     if (!summary) continue;
     const id = inferMistakeReason(summary);
@@ -188,19 +158,14 @@ export function getTrainingInsights({
     .sort((a, b) => b.count - a.count)
     .slice(0, 3);
 
-  const completedCount = Array.from(wrongPuzzleIds).filter((puzzleId) => {
-    const latest = latestByPuzzle.get(puzzleId);
-    return latest?.correct === true;
-  }).length;
-  const reviewCompletionBacklog = Array.from(wrongPuzzleIds).filter((puzzleId) => {
-    const latest = latestByPuzzle.get(puzzleId);
-    return latest?.correct === false;
-  }).length;
+  const completedCount = available.filter(({ missed, latest }) => missed && latest.correct).length;
+  const reviewCompletionBacklog = latestWrong.length;
   const totalReviewCount = completedCount + reviewCompletionBacklog;
 
   return {
     attemptedCount: attempts.length,
-    uniqueAttemptedCount: latestByPuzzle.size,
+    solvedCount: entries.filter((entry) => entry.solved).length,
+    uniqueAttemptedCount: progress.size,
     dueTodayCount,
     reviewBacklogCount,
     weakTags,

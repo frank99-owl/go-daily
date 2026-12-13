@@ -110,12 +110,11 @@ The target path is `onboarding → first puzzle → result → coach → review 
 
 - Onboarding: stays on selected level.
 - No prior attempts: fallback to current level.
-- Large review backlog (>= 5 unanswered wrong attempts): prioritizes `review-mistakes`.
-- Wrong answer: targets same topic and mistake reason.
-- Correct answer with weak areas: targets the weakest mistake reason category (if different from current tag).
-- Correct answer with high recent accuracy (>= 80% of last 10): steps up difficulty.
-- Correct answer with low recent accuracy (<= 40% of last 10): steps down difficulty.
-- Default: conservative step-up if no prior wrong attempts for this puzzle.
+- A miss keeps the next puzzle on the same topic. After a correct answer, five or more distinct unresolved puzzles take priority over new practice.
+- For targeted practice, count each puzzle once in the last 20 attempts, using its latest result. Choose the most frequent unresolved topic that differs from the current one and has puzzles at this level.
+- Otherwise, use the last 10 attempts. Step up at 80% or above, step down at 40% or below, and hold steady in between. With fewer attempts, step up only after a clean solve. Stay within difficulties 1–5.
+
+The solved total counts distinct puzzles ever solved. A later miss reopens the puzzle in local review until the next correct answer. Free shows the latest 20 before topic filtering. Pro follows the server schedule in the profile time zone.
 
 The core metrics of this loop are first puzzle completion rate, continuation rate from the result page, next-day return rate after Coach use, mistake review completion rate, and Pro upsell conversion point quality.
 

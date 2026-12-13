@@ -5,6 +5,7 @@ import { resolveViewerPlan } from "@/lib/entitlementsServer";
 import { localePath } from "@/lib/i18n/localePath";
 import { getMessages } from "@/lib/i18n/metadata";
 import { buildHreflangAlternates } from "@/lib/siteUrl";
+import { isTerminalSubscription } from "@/lib/stripe/billingStatus";
 import { isAuthSessionMissingError } from "@/lib/supabase/authErrors";
 import { createClient } from "@/lib/supabase/server";
 import type { Locale } from "@/types";
@@ -40,6 +41,7 @@ export default async function PricingPage({ params }: { params: Promise<{ locale
 
   let viewerPlan: ViewerPlan = "guest";
   let hasBillingPortal = false;
+  let billingPending = false;
   // Checkout grants the trial only to an account with no subscription history.
   let trialAvailable = true;
 
@@ -70,7 +72,8 @@ export default async function PricingPage({ params }: { params: Promise<{ locale
         email: user.email,
       });
       hasBillingPortal = Boolean(subscription?.stripe_customer_id);
-      trialAvailable = !subscription;
+      billingPending = Boolean(subscription && !isTerminalSubscription(subscription.status));
+      trialAvailable = !subscription && !subErr;
     }
   } catch (error) {
     console.error("[pricing] supabase check failed", error);
@@ -83,6 +86,7 @@ export default async function PricingPage({ params }: { params: Promise<{ locale
         locale={locale}
         hasBillingPortal={hasBillingPortal}
         trialAvailable={trialAvailable}
+        billingPending={billingPending}
       />
     </div>
   );

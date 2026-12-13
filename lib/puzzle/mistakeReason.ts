@@ -1,4 +1,4 @@
-import type { Coord, PuzzleTag, Stone } from "@/types";
+import type { Coord, PuzzleSummary, PuzzleTag, Stone } from "@/types";
 
 export const MISTAKE_REASON_IDS = [
   "missed-vital-point",
@@ -48,24 +48,29 @@ function firstCorrectMove(correctMoves: Coord[]): Coord | null {
   return correctMoves[0] ?? null;
 }
 
-function topicForTag(input: ResultUnderstandingInput): ResultUnderstanding {
-  const correctMove = firstCorrectMove(input.correctMoves);
-  const confidence: MistakeReasonConfidence = correctMove ? "medium" : "low";
-
-  switch (input.tag) {
+export function inferMistakeReason(
+  summary: Pick<PuzzleSummary, "tag" | "difficulty">,
+): MistakeReasonId {
+  switch (summary.tag) {
     case "endgame":
-      return { id: "endgame-value", mode: "training", confidence: "high" };
+      return "endgame-value";
     case "opening":
-      return { id: "opening-direction", mode: "training", confidence: "high" };
+      return "opening-direction";
     case "tesuji":
-      return { id: "shape-reading", mode: "training", confidence };
+      return "shape-reading";
     case "life-death":
-      return {
-        id: input.difficulty <= 2 ? "liberty-counting" : "shape-reading",
-        mode: "training",
-        confidence,
-      };
+      return summary.difficulty <= 2 ? "liberty-counting" : "shape-reading";
   }
+}
+
+function topicForTag(input: ResultUnderstandingInput): ResultUnderstanding {
+  const confidence =
+    input.tag === "endgame" || input.tag === "opening"
+      ? "high"
+      : firstCorrectMove(input.correctMoves)
+        ? "medium"
+        : "low";
+  return { id: inferMistakeReason(input), mode: "training", confidence };
 }
 
 export function getResultUnderstanding(input: ResultUnderstandingInput): ResultUnderstanding {

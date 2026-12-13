@@ -58,7 +58,7 @@ function stripeEventsTable(initial: Partial<Row>[] = [], failures: Failures = {}
         rows.set(row.id!, { processed_at: null, ...row } as Row);
         return { error: null };
       },
-      select: (_columns: string) => {
+      select: () => {
         const filters: Filter[] = [];
         const query = {
           eq: (name: string, value: unknown) => {
@@ -95,7 +95,7 @@ function stripeEventsTable(initial: Partial<Row>[] = [], failures: Failures = {}
             });
             return query;
           },
-          select: (_columns: string) => ({
+          select: () => ({
             maybeSingle: async () => {
               if (failures.claim) return { data: null, error: failures.claim };
               const hit = apply();

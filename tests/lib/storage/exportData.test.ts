@@ -36,6 +36,38 @@ describe("exportData", () => {
     });
   });
 
+  it("keeps legacy attempts through migration and deduplicates within a backup", () => {
+    replaceAttempts([]);
+    const legacy = {
+      puzzleId: "p1",
+      date: "2026-04-21",
+      userMove: null,
+      correct: false,
+      solvedAtMs: 1,
+    };
+    window.localStorage.setItem(ATTEMPTS_STORAGE_KEY, JSON.stringify([legacy]));
+    expect(loadAttempts()).toEqual([legacy]);
+    expect(window.localStorage.getItem(ATTEMPTS_STORAGE_KEY)).toContain('"checksum"');
+    expect(window.localStorage.getItem(getRecoveryKey(ATTEMPTS_STORAGE_KEY))).toBeNull();
+    const retry = { ...legacy, correct: true, solvedAtMs: 2 };
+    const backup = JSON.stringify({
+      version: 1,
+      app: "go-daily",
+      data: { attempts: [legacy, retry, retry] },
+    });
+    expect(importUserData(backup)).toEqual({ ok: true, count: 1, total: 2 });
+    expect(loadAttempts()).toEqual([legacy, retry]);
+  });
+
+  it("isolates invalid legacy entries before indexing attempts", () => {
+    replaceAttempts([]);
+    window.localStorage.setItem(ATTEMPTS_STORAGE_KEY, "[null]");
+    expect(loadAttempts()).toEqual([]);
+    expect(window.localStorage.getItem(getRecoveryKey(ATTEMPTS_STORAGE_KEY))).toContain(
+      "legacy-invalid-record",
+    );
+  });
+
   it("exports the current attempt history", () => {
     replaceAttempts([
       {

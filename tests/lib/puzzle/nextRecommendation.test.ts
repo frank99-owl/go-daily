@@ -205,60 +205,53 @@ describe("getNextRecommendation", () => {
     },
   );
 
-  it("steps down when recent accuracy is low", () => {
-    // The step-down branch is reachable when:
-    // 1. User answered correctly
-    // 2. Review backlog < 5
-    // 3. No weak area targeting
-    // 4. Recent 10 accuracy <= 40%
-    //
-    // With backlog < 5, at most 4 puzzles have wrong latest.
-    // The 10 most recent attempts include those 4 wrong + 6 correct = 60% accuracy minimum.
-    // So step-down (<= 40%) is unreachable when backlog < 5.
-    //
-    // However, step-down IS reachable when backlog = 0 and recent accuracy is low.
-    // This requires: all puzzles have correct latest, but recent history has many wrong attempts.
-    //
-    // Example: 10 puzzles with wrong at t=1000, correct at t=3000 (latest = correct).
-    // Plus 10 wrong attempts at t=2000 for the same puzzles (not latest).
-    // 10 most recent: t=3000 (10 correct) = 100% accuracy. Still too high!
-    //
-    // The issue: correct attempts at t=3000 are always more recent than wrong at t=2000.
-    // To get wrong attempts in the recent 10, they must be more recent than correct attempts.
-    // But then they'd be the latest, increasing backlog.
-    //
-    // Conclusion: step-down is effectively unreachable with the current algorithm.
-    // This is correct behavior - if recent accuracy is low, the user has many wrong latest
-    // attempts, which means backlog >= 5, which triggers review-backlog instead.
-    //
-    // We test that step-down doesn't accidentally trigger when it shouldn't.
-    const attempts: AttemptRecord[] = [
-      // 10 puzzles: wrong at t=1000, correct at t=2000 (latest = correct, backlog = 0)
-      ...Array.from({ length: 10 }, (_, i) => [
-        {
-          ...baseAttempt,
-          puzzleId: `p-${String(i + 1).padStart(3, "0")}`,
-          correct: false,
-          solvedAtMs: (i + 1) * 100 + 1000,
-        },
-        {
-          ...baseAttempt,
-          puzzleId: `p-${String(i + 1).padStart(3, "0")}`,
+  it.each([
+    [3, 4, 2, "step-down"],
+    [1, 4, 1, "same-level"],
+    [3, 6, 3, "same-level"],
+    [5, 9, 5, "same-level"],
+  ] as const)(
+    "adjusts difficulty %i after %i correct out of ten",
+    (difficulty, correctCount, targetDifficulty, difficultyHint) => {
+      const attempts = Array.from({ length: 10 }, (_, i) => ({
+        ...baseAttempt,
+        puzzleId: i < 10 - correctCount ? "retry" : String(i),
+        correct: i >= 10 - correctCount,
+        solvedAtMs: i + 1,
+      }));
+      expect(
+        getNextRecommendation({
+          puzzle: { id: "9", difficulty, tag: "tesuji" },
           correct: true,
-          solvedAtMs: (i + 1) * 100 + 2000,
-        },
-      ]).flat(),
-    ];
+          attempts,
+        }),
+      ).toMatchObject({ targetDifficulty, difficultyHint });
+    },
+  );
 
-    const recommendation = getNextRecommendation({
-      puzzle: { id: "p-020", difficulty: 3, tag: "life-death" },
+  it("targets the actual topic of difficult life-and-death mistakes", () => {
+    const result = getNextRecommendation({
+      puzzle: { id: "current", difficulty: 3, tag: "tesuji" },
       correct: true,
-      attempts,
+      attempts: [{ ...baseAttempt, correct: false }],
+      summaries: [{ ...baseSummary, difficulty: 3 }],
     });
+    expect(result.targetTag).toBe("life-death");
+  });
 
-    // Recent 10 = all correct (100% accuracy) → step-up, not step-down
-    expect(recommendation.difficultyHint).toBe("step-up");
-    expect(recommendation.reasonId).toBe("correct-step-up");
+  it("does not recommend a review for retired or subsequently solved mistakes", () => {
+    const result = getNextRecommendation({
+      puzzle: { id: "current", difficulty: 3, tag: "tesuji" },
+      correct: true,
+      attempts: [
+        { ...baseAttempt, correct: false },
+        { ...baseAttempt, solvedAtMs: 200 },
+        { ...baseAttempt, puzzleId: "retired", correct: false },
+      ],
+      summaries: [baseSummary],
+    });
+    expect(result.reviewBacklogCount).toBe(0);
+    expect(result.targetTag).toBeUndefined();
   });
 
   it("steps up when recent accuracy is high", () => {
@@ -308,7 +301,7 @@ describe("analyzeWeakAreas", () => {
     ];
 
     const weak = analyzeWeakAreas(attempts, summaries);
-    expect(weak[0]).toBe("shape-reading"); // 2 tesuji wrong > 1 life-death wrong
+    expect(weak[0]).toEqual({ tag: "tesuji", count: 2, reason: "shape-reading" }); // 2 tesuji wrong > 1 life-death wrong
   });
 
   it("ignores correct attempts", () => {

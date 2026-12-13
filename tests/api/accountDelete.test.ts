@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   deleteUser: vi.fn(),
   subscriptionQuery: vi.fn(),
   cancelSubscription: vi.fn(),
+  closeCheckout: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -20,6 +21,7 @@ vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: mocks.createServiceClient,
 }));
 
+vi.mock("@/lib/stripe/checkoutAttempt", () => ({ closeCheckoutForDeletion: mocks.closeCheckout }));
 vi.mock("@/lib/stripe/server", () => ({
   getStripeClient: () => ({
     subscriptions: { cancel: mocks.cancelSubscription },
@@ -60,6 +62,7 @@ describe("/api/account/delete", () => {
       data: { user: { id: "user-1" } },
       error: null,
     });
+    mocks.closeCheckout.mockResolvedValue(true);
     mocks.deleteUser.mockResolvedValue({ error: null });
     mocks.cancelSubscription.mockResolvedValue({ id: "sub_1", status: "canceled" });
     mocks.subscriptionQuery.mockReturnValue(query({ data: null, error: null }));
@@ -87,6 +90,14 @@ describe("/api/account/delete", () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
     expect(mocks.deleteUser).toHaveBeenCalledWith("user-1");
+  });
+
+  it("stops deletion when a checkout has not been reconciled", async () => {
+    mocks.closeCheckout.mockResolvedValue(false);
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(409);
+    expect(mocks.deleteUser).not.toHaveBeenCalled();
+    expect(mocks.cancelSubscription).not.toHaveBeenCalled();
   });
 
   it("cancels an active Stripe subscription before deleting the user", async () => {

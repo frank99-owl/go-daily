@@ -91,7 +91,15 @@ export function loadWithIntegrity<T>(key: string): T[] | null {
     return null;
   }
 
-  if (parsed.v !== 1 || !Array.isArray(parsed.data) || typeof parsed.checksum !== "string") {
+  // Legacy records are plain arrays. Let the migration validate them before
+  // replacing the original value with the checksummed envelope.
+  if (Array.isArray(parsed)) return null;
+  if (
+    !parsed ||
+    parsed.v !== 1 ||
+    !Array.isArray(parsed.data) ||
+    typeof parsed.checksum !== "string"
+  ) {
     quarantineCorruptPayload(key, raw, "invalid-structure");
     return null;
   }
@@ -105,7 +113,7 @@ export function loadWithIntegrity<T>(key: string): T[] | null {
 }
 
 /** Reads legacy plain-array data so callers can migrate it into the wrapped format. */
-export function migratePlainData<T>(key: string): T[] | null {
+export function migratePlainData<T>(key: string, valid?: (item: unknown) => item is T): T[] | null {
   if (typeof window === "undefined") return null;
 
   const raw = window.localStorage.getItem(key);
@@ -130,6 +138,10 @@ export function migratePlainData<T>(key: string): T[] | null {
   }
 
   if (Array.isArray(parsed)) {
+    if (valid && !parsed.every(valid)) {
+      quarantineCorruptPayload(key, raw, "legacy-invalid-record");
+      return null;
+    }
     return parsed as T[];
   }
 

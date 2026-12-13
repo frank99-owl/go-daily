@@ -26,8 +26,14 @@ export async function POST(request: Request) {
 
   const ip = getClientIP(request);
   const limitRes =
-    (await checkRateLimit(rateLimiter, `portal:${ip}`, "[stripe/portal]")) ??
-    (await checkRateLimit(rateLimiter, `portal:user:${user.id}`, "[stripe/portal]"));
+    (await checkRateLimit(rateLimiter, `portal:${ip}`, "[stripe/portal]", undefined, false)) ??
+    (await checkRateLimit(
+      rateLimiter,
+      `portal:user:${user.id}`,
+      "[stripe/portal]",
+      undefined,
+      false,
+    ));
   if (limitRes) return limitRes;
 
   const { data: sub, error: subErr } = await supabase

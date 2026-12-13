@@ -14,6 +14,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versioning adher
 
 ### Changed
 
+- **Subscription safeguards (2026-12-13)**. Checkout reuses pending sessions and checks for ongoing collection before allowing another subscription. Payment reminders lead to the signed-in account page. Stripe prices determine Pro access. A daily reconciliation job checks stored subscriptions and recovers missed checkouts. Apply migration 0012 before deploying.
+- **Practice and review (2026-12-13)**. Stats counts distinct solves. A later miss brings a puzzle back to local review without erasing its solved badge. Review now offers topic filters and a direct link to the suggested puzzle. The result page uses actual puzzle topics for targeted practice and keeps difficulty steady in the middle accuracy band.
+- **Review history (2026-12-13)**. Pro reads all pages of attempts and scheduled cards before rebuilding the queue. A failed read offers a retry. Valid legacy arrays migrate into checksummed storage, and duplicate records in a single backup import count once.
+
 - **The Stripe API version is read from the SDK (2026-11-11)**: `STRIPE_API_VERSION` was a string literal that the SDK's types required to equal the SDK's own version, so it decided nothing and failed the type check on every Dependabot update that crossed one of Stripe's monthly releases — the 2026-11-11 group update was red for that reason alone. It is now `Stripe.API_VERSION`.
 
 - **The uptime probe is not a real-time monitor (2026-11-05)**: the workflow was documented as probing production every 30 minutes, but GitHub runs schedules best-effort — from 2026-10-28 to 2026-11-04 the `*/30` schedule fired 29 times in about 330 slots, with gaps up to 10.5 hours, so an outage could go unreported for most of a day. The schedule now runs at minutes 13 and 43, away from the top of the hour where GitHub delays and drops runs first, and `uptime.yml`, `CLAUDE.md`, `AGENTS.md` and the four `OPERATIONS_QA.md` files say how often it actually runs. A quiet issue list is not proof the site was up; an external monitor would be needed for minute-level detection.

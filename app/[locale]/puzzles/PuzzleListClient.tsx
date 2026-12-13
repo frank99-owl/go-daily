@@ -7,7 +7,7 @@ import { LocalizedLink } from "@/components/LocalizedLink";
 import { PuzzleStatusBadge } from "@/components/PuzzleStatusBadge";
 import { useLocale } from "@/lib/i18n/i18n";
 import { localized } from "@/lib/i18n/localized";
-import { computeStatusTallies, getStatusFor, lastAttemptMsMap } from "@/lib/puzzle/puzzleStatus";
+import { computeStatusTallies, indexAttempts } from "@/lib/puzzle/puzzleStatus";
 import { loadAttempts } from "@/lib/storage/storage";
 import type { AttemptRecord, PuzzleStatus, PuzzleSummary, PuzzleTag } from "@/types";
 
@@ -50,15 +50,15 @@ export function PuzzleListClient({
     [attemptsList, summaries],
   );
 
-  const lastAttemptByPuzzle = useMemo(() => lastAttemptMsMap(attemptsList), [attemptsList]);
+  const progress = useMemo(() => indexAttempts(attemptsList), [attemptsList]);
 
   const filtered = useMemo(() => {
     const base = summaries.filter((p) => {
       if (difficulty !== "all" && String(p.difficulty) !== difficulty) return false;
       if (statusFilter !== "all") {
-        const s = getStatusFor(p.id, attemptsList);
-        if (statusFilter === "wrong" && s !== "attempted") return false;
-        if (statusFilter === "todo" && s !== "unattempted") return false;
+        const entry = progress.get(p.id);
+        if (statusFilter === "wrong" && entry?.latest.correct !== false) return false;
+        if (statusFilter === "todo" && entry) return false;
       }
       return true;
     });
@@ -71,13 +71,13 @@ export function PuzzleListClient({
       sorted.sort((a, b) => b.difficulty - a.difficulty);
     } else if (sortKey === "recent") {
       sorted.sort((a, b) => {
-        const aMs = lastAttemptByPuzzle.get(a.id) ?? 0;
-        const bMs = lastAttemptByPuzzle.get(b.id) ?? 0;
+        const aMs = progress.get(a.id)?.latest.solvedAtMs ?? 0;
+        const bMs = progress.get(b.id)?.latest.solvedAtMs ?? 0;
         return bMs - aMs;
       });
     }
     return sorted;
-  }, [difficulty, statusFilter, sortKey, attemptsList, lastAttemptByPuzzle, summaries]);
+  }, [difficulty, statusFilter, sortKey, progress, summaries]);
 
   const difficulties = ["all", "1", "2", "3", "4", "5"];
   const collectionTitle =
@@ -237,7 +237,13 @@ export function PuzzleListClient({
             <PuzzleCard
               key={puzzle.id}
               puzzle={puzzle}
-              status={ready ? getStatusFor(puzzle.id, attemptsList) : "unattempted"}
+              status={
+                progress.get(puzzle.id)?.solved
+                  ? "solved"
+                  : progress.has(puzzle.id)
+                    ? "attempted"
+                    : "unattempted"
+              }
             />
           ))}
         </div>

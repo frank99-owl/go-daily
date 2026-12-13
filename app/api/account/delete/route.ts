@@ -21,6 +21,8 @@
 import { createApiResponse } from "@/lib/apiHeaders";
 import { checkRateLimit, createRateLimiter } from "@/lib/rateLimit";
 import { isSameOriginMutationRequest } from "@/lib/requestSecurity";
+import { isTerminalSubscription } from "@/lib/stripe/billingStatus";
+import { closeCheckoutForDeletion } from "@/lib/stripe/checkoutAttempt";
 import { getStripeClient } from "@/lib/stripe/server";
 import { createClient as createServerSupabase } from "@/lib/supabase/server";
 import { createServiceClient } from "@/lib/supabase/service";
@@ -28,7 +30,6 @@ import { createServiceClient } from "@/lib/supabase/service";
 export const runtime = "nodejs";
 
 const rateLimiter = createRateLimiter();
-const STRIPE_TERMINAL_SUBSCRIPTION_STATUSES = new Set(["canceled", "incomplete_expired"]);
 
 type SubscriptionRow = {
   stripe_subscription_id: string | null;
@@ -64,8 +65,14 @@ async function cancelLinkedStripeSubscription({
 
   const subscription = data as SubscriptionRow | null;
   const subscriptionId = subscription?.stripe_subscription_id?.trim();
-  if (!subscriptionId) return null;
-  if (STRIPE_TERMINAL_SUBSCRIPTION_STATUSES.has(subscription?.status ?? "")) return null;
+  try {
+    if (!(await closeCheckoutForDeletion(admin, userId, getStripeClient, subscriptionId ?? null))) {
+      return createApiResponse({ error: "checkout_pending" }, { status: 409 });
+    }
+  } catch {
+    return createApiResponse({ error: "checkout_lookup_failed" }, { status: 503 });
+  }
+  if (!subscriptionId || isTerminalSubscription(subscription?.status)) return null;
 
   let stripe: ReturnType<typeof getStripeClient>;
   try {

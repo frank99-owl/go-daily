@@ -1,10 +1,13 @@
 "use client";
 
-import { Download, Share2 } from "lucide-react";
+import { Download, Link2, Share2 } from "lucide-react";
 import { useRef, useState } from "react";
 
-import { starPoints } from "@/lib/board/board";
+import { fullWindow, starPoints, type BoardWindow } from "@/lib/board/board";
 import { useLocale } from "@/lib/i18n/i18n";
+import { localePath } from "@/lib/i18n/localePath";
+import { localized } from "@/lib/i18n/localized";
+import { absoluteUrl } from "@/lib/siteUrl";
 import type { Locale, PublicPuzzle, Stone } from "@/types";
 
 type Props = {
@@ -15,19 +18,13 @@ type Props = {
 
 const CROP_PAD = 2;
 
-type Window = { xMin: number; xMax: number; yMin: number; yMax: number };
-
-function fullWindow(size: number): Window {
-  return { xMin: 0, xMax: size - 1, yMin: 0, yMax: size - 1 };
-}
-
-/** Compute bounding box of stones + padding, forced square (matches GoBoard). */
-function computeCrop(size: number, stones: Stone[]): Window {
+/** Compute bounding box of stones + padding, kept square and inside the one-based board. */
+export function computeCrop(size: number, stones: Stone[]): BoardWindow {
   if (stones.length === 0) return fullWindow(size);
 
-  let xMin = size - 1,
+  let xMin = size,
     xMax = 0,
-    yMin = size - 1,
+    yMin = size,
     yMax = 0;
   for (const s of stones) {
     if (s.x < xMin) xMin = s.x;
@@ -36,10 +33,10 @@ function computeCrop(size: number, stones: Stone[]): Window {
     if (s.y > yMax) yMax = s.y;
   }
 
-  xMin = Math.max(0, xMin - CROP_PAD);
-  yMin = Math.max(0, yMin - CROP_PAD);
-  xMax = Math.min(size - 1, xMax + CROP_PAD);
-  yMax = Math.min(size - 1, yMax + CROP_PAD);
+  xMin = Math.max(1, xMin - CROP_PAD);
+  yMin = Math.max(1, yMin - CROP_PAD);
+  xMax = Math.min(size, xMax + CROP_PAD);
+  yMax = Math.min(size, yMax + CROP_PAD);
 
   const w = xMax - xMin + 1;
   const h = yMax - yMin + 1;
@@ -47,15 +44,15 @@ function computeCrop(size: number, stones: Stone[]): Window {
 
   if (w < dim) {
     const extra = dim - w;
-    if (xMin === 0) xMax = Math.min(size - 1, xMax + extra);
-    else xMin = Math.max(0, xMin - extra);
-    if (xMax - xMin + 1 < dim) xMax = Math.min(size - 1, xMin + dim - 1);
+    if (xMin === 1) xMax = Math.min(size, xMax + extra);
+    else xMin = Math.max(1, xMin - extra);
+    if (xMax - xMin + 1 < dim) xMax = Math.min(size, xMin + dim - 1);
   }
   if (h < dim) {
     const extra = dim - h;
-    if (yMin === 0) yMax = Math.min(size - 1, yMax + extra);
-    else yMin = Math.max(0, yMin - extra);
-    if (yMax - yMin + 1 < dim) yMax = Math.min(size - 1, yMin + dim - 1);
+    if (yMin === 1) yMax = Math.min(size, yMax + extra);
+    else yMin = Math.max(1, yMin - extra);
+    if (yMax - yMin + 1 < dim) yMax = Math.min(size, yMin + dim - 1);
   }
 
   return { xMin, xMax, yMin, yMax };
@@ -83,6 +80,19 @@ export function ShareCard({ puzzle, correct, elapsedSeconds }: Props) {
   const { t, locale } = useLocale();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "manual">("idle");
+  const path = localePath(locale, `/puzzles/${encodeURIComponent(puzzle.id)}`);
+  const puzzleUrl = absoluteUrl(path + "?via=share");
+  const prompt = localized(puzzle.prompt, locale);
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(puzzleUrl);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("manual");
+    }
+  }
 
   function drawCard(): HTMLCanvasElement {
     const size = 1080;
@@ -97,7 +107,7 @@ export function ShareCard({ puzzle, correct, elapsedSeconds }: Props) {
     ctx.fillStyle = "#000000";
     ctx.fillRect(0, 0, size, size);
 
-    // ── Render window (crop 19x19 just like the web board) ──
+    // Crop 19×19 diagrams to the problem area.
     const shouldCrop = puzzle.boardSize === 19;
     const win = shouldCrop
       ? computeCrop(puzzle.boardSize, puzzle.stones)
@@ -106,12 +116,12 @@ export function ShareCard({ puzzle, correct, elapsedSeconds }: Props) {
     const cellsAcross = win.xMax - win.xMin + 1;
 
     // ── Board geometry ──
-    // Full boards take up most of the frame; cropped boards mirror the web maxPx.
-    const boardPx = shouldCrop ? 650 : 900;
+    // Keep the prompt and puzzle URL below the board on every board size.
+    const boardPx = 744;
     const boardX = (size - boardPx) / 2;
-    const boardY = 140;
+    const boardY = 130;
 
-    const pad = boardPx * 0.06;
+    const pad = Math.max(boardPx * 0.06, boardPx / (2 * cellsAcross));
     const usable = boardPx - pad * 2;
     const step = usable / Math.max(1, cellsAcross - 1);
     const px_ = (i: number) => pad + (i - win.xMin) * step;
@@ -215,10 +225,14 @@ export function ShareCard({ puzzle, correct, elapsedSeconds }: Props) {
       ctx.fillText(timeText, size - tw - 50, 105);
     }
 
-    // ── Bottom-left date ──
-    ctx.fillStyle = "rgba(255,255,255,0.4)";
-    ctx.font = "400 20px ui-sans-serif, system-ui, sans-serif";
-    ctx.fillText(puzzle.date, 50, size - 40);
+    // A saved PNG should work as a challenge even without its accompanying message.
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "600 46px system-ui, sans-serif";
+    ctx.fillText(prompt, size / 2, 952, 980);
+    ctx.fillStyle = "#67efe4";
+    ctx.font = "400 29px ui-monospace, monospace";
+    ctx.fillText(absoluteUrl(path).replace(/^https?:\/\//, ""), size / 2, 1026, 980);
 
     return canvas;
   }
@@ -228,7 +242,7 @@ export function ShareCard({ puzzle, correct, elapsedSeconds }: Props) {
     const url = canvas.toDataURL("image/png");
     const a = document.createElement("a");
     a.href = url;
-    a.download = `go-daily-${puzzle.date}.png`;
+    a.download = `go-daily-${puzzle.id}.png`;
     a.click();
   };
 
@@ -237,32 +251,38 @@ export function ShareCard({ puzzle, correct, elapsedSeconds }: Props) {
     try {
       const canvas = drawCard();
       const blob: Blob | null = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
-      if (!blob) return;
-      const file = new File([blob], `go-daily-${puzzle.date}.png`, {
+      if (!blob) {
+        setCopyStatus("manual");
+        return;
+      }
+      const file = new File([blob], `go-daily-${puzzle.id}.png`, {
         type: "image/png",
       });
       const shareData: ShareData = {
         files: [file],
         title: "go-daily",
-        text: `${puzzle.date} · ${correct ? t.result.correct : t.result.wrong}`,
+        text: `${prompt} · ${correct ? t.result.correct : t.result.wrong}`,
+        url: puzzleUrl,
       };
       const nav = navigator as Navigator & {
         canShare?: (data: ShareData) => boolean;
       };
-      if (nav.canShare && nav.canShare(shareData)) {
+      if (nav.share && nav.canShare?.(shareData)) {
         await nav.share(shareData);
+      } else if (nav.share && (!nav.canShare || nav.canShare({ url: puzzleUrl }))) {
+        await nav.share({ title: "go-daily", text: prompt, url: puzzleUrl });
       } else {
         handleDownload();
       }
-    } catch {
-      // User cancelled or share failed — fall back silently.
+    } catch (error) {
+      if (!(error instanceof Error && error.name === "AbortError")) setCopyStatus("manual");
     } finally {
       setSharing(false);
     }
   };
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center justify-center gap-2">
       <button
         type="button"
         onClick={handleDownload}
@@ -280,6 +300,23 @@ export function ShareCard({ puzzle, correct, elapsedSeconds }: Props) {
         <Share2 className="h-4 w-4" />
         {t.share.share}
       </button>
+      <button
+        type="button"
+        onClick={copyLink}
+        className="inline-flex items-center gap-2 rounded-full border border-white/20 px-4 py-2 text-sm font-medium text-ink hover:text-accent"
+      >
+        <Link2 className="h-4 w-4" aria-hidden="true" />
+        <span aria-live="polite">{copyStatus === "copied" ? t.share.copied : t.share.copy}</span>
+      </button>
+      {copyStatus === "manual" && (
+        <input
+          aria-label={t.share.copy}
+          readOnly
+          value={puzzleUrl}
+          onFocus={(event) => event.currentTarget.select()}
+          className="w-full rounded-md border border-white/20 p-2 text-center text-sm text-ink"
+        />
+      )}
     </div>
   );
 }

@@ -33,7 +33,7 @@ export function loadAttempts(): AttemptRecord[] {
   }
 
   // Fall back to plain data (migration path for existing users)
-  const plain = migratePlainData<AttemptRecord>(ATTEMPTS_STORAGE_KEY);
+  const plain = migratePlainData(ATTEMPTS_STORAGE_KEY, isAttemptRecord);
   if (plain !== null) {
     // Migrate to new format
     saveWithIntegrity(ATTEMPTS_STORAGE_KEY, plain);
@@ -125,4 +125,28 @@ export function computeAccuracy(attempts: AttemptRecord[]): number {
   if (attempts.length === 0) return 0;
   const correct = attempts.filter((a) => a.correct).length;
   return Math.round((correct / attempts.length) * 100);
+}
+
+function isCoord(value: unknown): boolean {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    typeof (value as Record<string, unknown>).x === "number" &&
+    Number.isInteger((value as Record<string, unknown>).x) &&
+    typeof (value as Record<string, unknown>).y === "number" &&
+    Number.isInteger((value as Record<string, unknown>).y)
+  );
+}
+
+export function isAttemptRecord(value: unknown): value is AttemptRecord {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    typeof (value as Record<string, unknown>).puzzleId === "string" &&
+    typeof (value as Record<string, unknown>).date === "string" &&
+    ((value as Record<string, unknown>).userMove === null ||
+      isCoord((value as Record<string, unknown>).userMove)) &&
+    typeof (value as Record<string, unknown>).correct === "boolean" &&
+    typeof (value as Record<string, unknown>).solvedAtMs === "number"
+  );
 }

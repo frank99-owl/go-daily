@@ -56,6 +56,7 @@ export function getProPriceId(interval: ProInterval): string {
     if (!yearly) {
       throw new Error("STRIPE_PRO_YEARLY_PRICE_ID is not set");
     }
+    if (monthly === yearly) throw new Error("Stripe prices must be distinct");
     cachedPriceIds = { monthly, yearly };
   }
   return cachedPriceIds[interval];

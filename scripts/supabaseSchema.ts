@@ -60,6 +60,7 @@ export const EXPECTED_SUPABASE_COLUMNS: Record<string, string[]> = {
     "due_date",
     "last_reviewed_at",
   ],
+  stripe_checkout_attempts: ["user_id", "attempt_id", "price_id", "session_id", "created_at"],
   stripe_events: [
     "id",
     "event_type",

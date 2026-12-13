@@ -83,6 +83,17 @@ describe("PricingClient", () => {
     });
   });
 
+  it("offers the account page instead of another checkout during collection", () => {
+    render(
+      <LocaleProvider initialLocale="zh">
+        <PricingClient viewerPlan="free" locale="zh" hasBillingPortal billingPending />
+      </LocaleProvider>,
+    );
+    expect(screen.getByRole("link").getAttribute("href")).toBe("/zh/account");
+    expect(screen.queryByRole("button", { name: /开始月付计划/ })).toBeNull();
+    expect(screen.queryByText("包含 3 天银行卡试用期。")).toBeNull();
+  });
+
   describe("guest", () => {
     it("renders the sign-in CTA pointing back to the localized pricing page", () => {
       renderPricing("guest");

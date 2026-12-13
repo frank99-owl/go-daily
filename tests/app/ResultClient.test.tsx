@@ -629,7 +629,7 @@ describe("ResultClient keyboard support", () => {
     renderRecommendationResult();
 
     expect(await screen.findByText("Strengthen your weak spot")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Practice same topic" }));
+    fireEvent.click(screen.getByRole("button", { name: "Practice Tesuji" }));
 
     await waitFor(() => expect(push).toHaveBeenCalledWith("/en/puzzles/next-tesuji"));
     expect(fetchMock).toHaveBeenCalledWith(

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Heatmap } from "@/components/Heatmap";
+import { LocalizedLink } from "@/components/LocalizedLink";
 import { useLocale } from "@/lib/i18n/i18n";
 import { track } from "@/lib/posthog/events";
 import type { MistakeReasonId } from "@/lib/puzzle/mistakeReason";
@@ -11,13 +12,7 @@ import { downloadExport, importUserData } from "@/lib/storage/exportData";
 import { computeAccuracy, computeStreak, loadAttempts } from "@/lib/storage/storage";
 import type { AttemptRecord, PuzzleSummary, PuzzleTag } from "@/types";
 
-export function StatsClient({
-  summaries = [],
-  now = new Date(),
-}: {
-  summaries?: PuzzleSummary[];
-  now?: Date;
-}) {
+export function StatsClient({ summaries = [], now }: { summaries?: PuzzleSummary[]; now?: Date }) {
   const { t, locale } = useLocale();
   const [attempts, setAttempts] = useState<AttemptRecord[] | null>(null);
   const [feedback, setFeedback] = useState<{ kind: "success" | "error"; message: string } | null>(
@@ -120,7 +115,7 @@ export function StatsClient({
 
   const streak = computeStreak(attempts);
   const accuracy = computeAccuracy(attempts);
-  const total = attempts.length;
+  const total = insights.solvedCount;
 
   return (
     <div className="flex flex-col gap-6">
@@ -203,6 +198,7 @@ function StatsInsightPanel({
     completionDetail: string;
   };
 }) {
+  const { t } = useLocale();
   const trend =
     insights.recentTrend.attempted > 0
       ? copy.trendValue
@@ -222,7 +218,19 @@ function StatsInsightPanel({
   return (
     <section className="rounded-xl border border-white/10 bg-white/5 p-5">
       <div className="flex flex-col gap-5">
-        <h2 className="font-[family-name:var(--font-headline)] text-lg text-white">{copy.title}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-[family-name:var(--font-headline)] text-lg text-white">
+            {copy.title}
+          </h2>
+          <LocalizedLink
+            href={insights.reviewBacklogCount ? "/review" : "/today"}
+            prefetch={false}
+            className="inline-flex min-h-10 items-center gap-2 text-sm font-medium text-accent hover:underline"
+          >
+            {insights.reviewBacklogCount ? t.result.nextRecommendation.reviewCta : t.nav.today}{" "}
+            <span aria-hidden="true">→</span>
+          </LocalizedLink>
+        </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
           <InsightBlock title={copy.weakTagsTitle}>

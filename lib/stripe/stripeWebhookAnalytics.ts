@@ -12,19 +12,6 @@ function toIsoOrNull(epochSeconds: number | null | undefined): string | null {
   return new Date(epochSeconds * 1000).toISOString();
 }
 
-function normalizePlan({
-  metadataPlan,
-  priceId,
-}: {
-  metadataPlan: string | null | undefined;
-  priceId: string | null | undefined;
-}): string {
-  if (metadataPlan && metadataPlan.trim().length > 0) return metadataPlan;
-  const inferred = inferPlanFromPriceId(priceId);
-  if (inferred) return inferred;
-  return "unknown";
-}
-
 function subscriptionInterval(sub: Stripe.Subscription): "monthly" | "yearly" | "unknown" {
   const interval = sub.items.data[0]?.price?.recurring?.interval;
   if (interval === "month") return "monthly";
@@ -35,7 +22,7 @@ function subscriptionInterval(sub: Stripe.Subscription): "monthly" | "yearly" | 
 function subscriptionAnalyticsProps(sub: Stripe.Subscription) {
   const priceId = sub.items.data[0]?.price?.id ?? null;
   return {
-    plan: normalizePlan({ metadataPlan: sub.metadata?.plan, priceId }),
+    plan: inferPlanFromPriceId(priceId) ?? "unknown",
     interval: subscriptionInterval(sub),
   };
 }

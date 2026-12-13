@@ -22,17 +22,20 @@ export function PricingClient({
   locale,
   hasBillingPortal = false,
   trialAvailable = true,
+  billingPending = false,
 }: {
   viewerPlan: ViewerPlan;
   locale: Locale;
   hasBillingPortal?: boolean;
   /** False for an account that has subscribed before: checkout charges at once. */
   trialAvailable?: boolean;
+  billingPending?: boolean;
 }) {
   const { t } = useLocale();
   const copy = t.pricing;
 
   const [interval, setInterval] = useState<Interval>("monthly");
+  const [needsBilling, setNeedsBilling] = useState(billingPending);
   const [checkout, setCheckout] = useState<CheckoutState>({ kind: "idle" });
   const [portal, setPortal] = useState<PortalState>({ kind: "idle" });
 
@@ -56,6 +59,11 @@ export function PricingClient({
         body: JSON.stringify({ interval: nextInterval }),
       });
       const data = (await res.json()) as { url?: string; error?: string };
+      if (res.status === 409 && data.error === "already_subscribed") {
+        setNeedsBilling(true);
+        setCheckout({ kind: "idle" });
+        return;
+      }
       if (!res.ok || !data.url) {
         setCheckout({ kind: "error" });
         return;
@@ -131,7 +139,9 @@ export function PricingClient({
           <h2 className="text-xl font-semibold text-white">{planName}</h2>
           <span className="text-2xl text-[var(--color-accent)]">{price}</span>
         </div>
-        {trialAvailable ? <p className="mt-1 text-xs text-white/45">{copy.trial}</p> : null}
+        {trialAvailable && !needsBilling ? (
+          <p className="mt-1 text-xs text-white/45">{copy.trial}</p>
+        ) : null}
 
         <ul className="mt-5 flex flex-col gap-2.5">
           {features.map((feature) => (
@@ -145,6 +155,13 @@ export function PricingClient({
         <div className="mt-6 flex flex-col gap-3">
           {viewerPlan === "guest" ? (
             <GuestCta copy={copy} locale={locale} />
+          ) : viewerPlan === "free" && needsBilling ? (
+            <LocalizedLink
+              href="/account"
+              className="self-start text-sm text-[var(--color-accent)] underline underline-offset-4"
+            >
+              {copy.managePortal}
+            </LocalizedLink>
           ) : viewerPlan === "pro" ? (
             <ProBlock
               copy={copy}

@@ -36,12 +36,14 @@ Before any production push, run the following command. The script emits a variab
 npm run preflight:prod -- --stripe-mode=live
 ```
 
-This script checks:
+The default preflight checks local configuration and files. Use `npm run preflight:prod -- --stripe-mode=live --check-remote` for read-only checks of Supabase columns and Stripe prices. Verify policies, grants, webhook delivery and email delivery separately.
 
-- Stripe Live Key validity.
-- Supabase table and RLS presence.
-- External DNS/SMTP health for Resend.
-- Consistency of localized message keys.
+### Billing rollout
+
+1. Apply `supabase/migrations/0012_stripe_checkout_attempts.sql` before deploying. Check RLS and verify that only the service role has application access to this table. Leave the table in place during a rollback. Resolve outstanding checkouts before deleting any account through administrative tools.
+2. Verify both configured Stripe prices against the pricing page. Before rotating prices, review existing subscriptions. A subscription with an unrecognized price loses Pro access on synchronization. Check that the server can list and retrieve subscriptions and create, retrieve and expire Checkout Sessions.
+3. Check existing open sessions from before migration separately. The new checkout reservation begins when the new route serves its first request. Use Stripe test mode for parallel checkouts, switching intervals, failed renewals, cancellation and delayed webhook delivery.
+4. Vercel runs `/api/cron/stripe-reconcile` daily at 03:00 UTC using `CRON_SECRET`. Each run checks up to 40 least recently synced nonterminal subscriptions and 40 oldest checkout sessions. The job updates local access, clears expired or reconciled attempts and reports partial failures with HTTP 503. Watch for repeated failures or a growing backlog. It does not issue charges, refunds or emails.
 
 ## 4. Quality Assurance Plan
 

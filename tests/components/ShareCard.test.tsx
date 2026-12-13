@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ShareCard } from "@/components/ShareCard";
+import { computeCrop, ShareCard } from "@/components/ShareCard";
 import { LocaleProvider } from "@/lib/i18n/i18n";
 import type { PublicPuzzle } from "@/types";
 
@@ -53,6 +53,7 @@ function defineNavigatorShare({
 
 describe("ShareCard", () => {
   beforeEach(() => {
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://go-daily.app");
     Object.defineProperty(HTMLCanvasElement.prototype, "toDataURL", {
       value: vi.fn(() => "data:image/png;base64,go-daily"),
       configurable: true,
@@ -68,6 +69,10 @@ describe("ShareCard", () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
+    Reflect.deleteProperty(navigator, "clipboard");
+    Reflect.deleteProperty(navigator, "canShare");
+    Reflect.deleteProperty(navigator, "share");
   });
 
   it("renders the localized download and share buttons", () => {
@@ -99,9 +104,64 @@ describe("ShareCard", () => {
       expect.objectContaining({
         files: expect.any(Array),
         title: "go-daily",
-        text: "2026-04-24 · Correct!",
+        text: "Black to live · Correct!",
+        url: "https://go-daily.app/en/puzzles/share-001?via=share",
       }),
     );
+  });
+
+  it("copies the public puzzle URL with no result or session data", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    render(
+      <LocaleProvider initialLocale="zh">
+        <ShareCard puzzle={{ ...puzzle, id: "a/b" }} correct={false} />
+      </LocaleProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "复制题目链接" }));
+    await screen.findByText("链接已复制");
+    expect(writeText).toHaveBeenCalledWith("https://go-daily.app/zh/puzzles/a%2Fb?via=share");
+  });
+
+  it("provides a selectable URL if clipboard access fails", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error("disabled")) },
+    });
+    renderShareCard();
+    fireEvent.click(screen.getByRole("button", { name: "Copy puzzle link" }));
+    expect(await screen.findByRole("textbox")).toHaveValue(
+      "https://go-daily.app/en/puzzles/share-001?via=share",
+    );
+  });
+
+  it("still shares the puzzle when only links are supported", async () => {
+    const share = vi.fn(async () => {});
+    defineNavigatorShare({ canShare: (data) => !data.files, share });
+    renderShareCard();
+    fireEvent.click(screen.getByRole("button", { name: "Share" }));
+    await waitFor(() =>
+      expect(share).toHaveBeenCalledWith({
+        title: "go-daily",
+        text: "Black to live",
+        url: "https://go-daily.app/en/puzzles/share-001?via=share",
+      }),
+    );
+  });
+
+  it("keeps the outermost intersections inside square crops", () => {
+    expect(computeCrop(19, [{ x: 19, y: 19, color: "white" }])).toEqual({
+      xMin: 17,
+      xMax: 19,
+      yMin: 17,
+      yMax: 19,
+    });
+    expect(
+      computeCrop(19, [
+        { x: 1, y: 1, color: "black" },
+        { x: 5, y: 3, color: "white" },
+      ]),
+    ).toEqual({ xMin: 1, xMax: 7, yMin: 1, yMax: 7 });
   });
 
   it("falls back to image download when Web Share cannot share files", async () => {

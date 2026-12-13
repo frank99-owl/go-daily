@@ -40,6 +40,11 @@ describe("random", () => {
     expect(p?.id).toBe("p2");
   });
 
+  it("uses the latest result for mistakes even after a previous solve", () => {
+    const history = [{ ...attempts[0], solvedAtMs: 3, correct: false }, attempts[0]];
+    expect(pickRandomPuzzle(puzzles, history, "wrong")?.id).toBe("p1");
+  });
+
   it("returns null if pool is empty", () => {
     const noMistakesAttempts: AttemptRecord[] = [];
     const p = pickRandomPuzzle(puzzles, noMistakesAttempts, "wrong");
