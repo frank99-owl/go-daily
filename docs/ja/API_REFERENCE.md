@@ -70,6 +70,8 @@
 
 - ボディ **8 KB** 上限と同一オリジン（`parseMutationBody`）、IP レート制限（`createRateLimiter`：**本番**は Upstash 必須、**開発**のみインメモリ）、`guardUserMessage`、`sanitizeInput`、`coachBasicEligibleIds.json` / `coachReadyIds.json` / `variationGroups.json` に加え `checkCoachEligibility` / `getCoachAccess` による実行時チェック、クォータ（Postgres RPC による原子カウント — Database Schema 参照）。ゲストのデバイス別行は `service_role` のみ。**ゲスト IP 日次上限**（`checkIpLimit`、`GUEST_IP_DAILY_LIMIT`、現状 20/IP/UTC 日）は Upstash 設定時は Redis、未設定時は `guestCoachUsage.ts` のインメモリ `Map`。
 
+コーチと解答判定では同じ着手ルールを使います。着手が違法な場合は `400` を返し、コーチの利用回数を消費せず、モデルも呼び出しません。
+
 ### `GET /api/coach`
 
 呼び出し元のコーチ使用量サマリー。
@@ -103,6 +105,10 @@
 
 ## 2. パズルAPI
 
+### `GET /{locale}/puzzles/{id}/preview.png`
+
+初期局面と英語の設問を示す 1200 × 630 の PNG を必要に応じて生成します。タイトル、説明、代替テキストはページの言語を使います。画像に正解や解答履歴、アカウント情報は含みません。問題がなければ `404` を返します。
+
 ### `POST /api/puzzle/attempt`（`app/api/puzzle/attempt/route.ts`）
 
 ユーザーの着手をパズルの正解に対してバリデーションする。
@@ -126,13 +132,13 @@
 ```json
 {
   "puzzleId": "string",
-  "userMove": { "x": 0, "y": 0 },
+  "userMove": { "x": 4, "y": 4 },
   "correct": true,
-  "revealToken": "string" // short-lived token for viewing the solution
+  "revealToken": "string"
 }
 ```
 
-**ガード**: Same-Originチェック、IP＋パズル単位のレート制限、着手の範囲バリデーション。
+盤の左上は (1,1) です。同一オリジンを確認し、IP と問題ごとに回数を制限します。盤外、着石済みの点、自殺手には `400` を返します。署名付きトークンは問題と着手に紐づき、10 分間有効です。
 
 ### `POST /api/puzzle/reveal`（`app/api/puzzle/reveal/route.ts`）
 
@@ -149,7 +155,7 @@
 }
 ```
 
-**レスポンス**（`200`）: `correct`、`solutionNote`、`solutionSequence`を含むパズルの完全な解答。
+応答は `correct`、`solutionNote`、任意の `solutionSequence` を含みます。コーチ対応の問題で、署名された着手が承認済みの失敗図と一致した場合のみ、`reply` の `from` にその着手、`move` に相手の最初の応手を返します。着手を含まない旧トークンでも正解を確認できます。他の変化や注釈は返しません。
 
 ### `POST /api/puzzle/random`（`app/api/puzzle/random/route.ts`）
 
@@ -198,6 +204,8 @@ Proプランのサブスクリプション向けStripe Checkoutセッション�
 
 **レスポンス**（`200`）: `{ "url": "https://checkout.stripe.com/..." }`
 
+サーバーが料金を選び、同じ料金の未完了セッションを再利用します。既存契約に請求の可能性がある場合は `409 already_subscribed`、決済確認中は `409 checkout_pending` を返します。レート制限サービスの障害時は決済と請求管理の両方で `503` を返します。
+
 ### `POST /api/stripe/portal`（`portal/route.ts`）
 
 サブスクリプション管理用のStripe Customer Portalセッションを作成する。
@@ -208,18 +216,15 @@ Proプランのサブスクリプション向けStripe Checkoutセッション�
 
 ### `POST /api/stripe/webhook`（`webhook/route.ts`）
 
-Stripe Webhook受信エンドポイント。`checkout.session.completed`、`customer.subscription.updated`、`customer.subscription.deleted`、`invoice.payment_failed`イベントを処理する。
+生のリクエスト本文で Stripe 署名を検証します。長さのヘッダーがなくても上限は 1,000,000 バイトです。処理前に `stripe_events` に登録し、処理済みの重複は `200`、並行処理中は `503` を返します。
 
-**認証**: Stripe署名検証（ユーザーセッションは不要）。
+`checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`
 
-**動作**:
+Stripe から現在の契約を取得し、所有者と料金を確認して Pro を付与します。実際の支払額が正の `invoice.paid` で初回支払日を記録できます。`invoice.payment_failed` では Stripe の状態を維持します。処理後の通知は配信停止の設定に従います。
 
-- `stripe_events`テーブルによる冪等性担保（処理前にイベントをクレームする）。
-- サブスクリプション状態を`subscriptions`テーブルにupsertする。常にその時点の Stripe 上のサブスクリプション（`subscriptions.retrieve`）を使い、イベント内のスナップショットは使わない。Stripe はイベントの順序を保証せず、失敗したイベントを数日間再試行するため、遅れて届いた `customer.subscription.updated` が解約済みのサブスクリプションを `active` に戻してしまうのを防ぐ。取得に失敗した場合は 500 を返し、Stripe が再試行する。
-- `invoice.payment_failed` は Stripe が返すステータスをそのまま保存し、`past_due` を強制しない。
-- `checkout.session.completed` 後に Pro 有効化 / トライアル開始のサービスメールを送信する。
-- `invoice.payment_failed`時に支払い失敗メールを送信する。
-- `Content-Length > 1 MB`のリクエストはボディ読み込み前にHTTP 413で拒否される。
+### `GET /api/cron/stripe-reconcile`
+
+Vercel が毎日 03:00 UTC に認証付きで実行します。契約と決済セッションを各 40 件まで確認し、未反映の決済を同期して、処理済みまたは期限切れの予約を整理します。成功時は `synced`、`cleared`、`failed`、未認証時は `401`、一部または全体の失敗時は `503` を返します。権限が変わることがあるため死活監視には使いません。
 
 ---
 
@@ -411,7 +416,7 @@ Stripe の購読状態と `manual_grants` から実効プランを解決した�
 
 `MemoryRateLimiter` はキー数上限 50,000。超過時は挿入順で最古キーを削除し、定期的にアイドルキーを掃除。既定: キーあたり 60 秒ウィンドウで 10 リクエスト（`RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` で上書き可能）。
 
-各ルートは独自のキー名前空間（`${ip}:puzzle-attempt`、`${ip}:training-level`、`${ip}:auth-device`、`coach-get:${ip}` など）を使い、枠を共有しません。レート制限は Supabase のセッション参照**より前**に走るため、未認証の大量リクエストは DB に届く前に弾かれます。
+判定と解答表示ではそれぞれ 1 回の Redis スクリプトで、IP、次に IP と問題の組み合わせを確認します。IP の上限に達した場合、問題別のカウンターは変わりません。ルートごとに枠を分け、メモリでも同じ順序で確認します。エラー時にキーやサービスのエラー詳細はログに残しません。
 
 これらのキーの `${ip}` は `getClientIP`（`lib/clientIp.ts`）が返す訪問者のアドレスです。本番は 訪問者 → Cloudflare → Vercel という経路で、Vercel は `x-forwarded-for` を「自分に接続してきたアドレス」で上書きするため、プロキシの背後ではこのヘッダーは Cloudflare のエッジを指します。そのため `getClientIP` は、接続元が Cloudflare の公開レンジ内にある場合に限って `CF-Connecting-IP` を返します。Vercel へ直接送られたリクエストは、このヘッダーに何を入れても自身の接続元アドレスで扱われます。2026-11 まではレート制限がエッジのアドレスをキーにしており、同じエッジの背後の訪問者が 1 つのバケットを共有し、1 クライアントのリクエストは複数のバケットに分散していました。
 

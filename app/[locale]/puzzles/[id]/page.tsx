@@ -7,7 +7,7 @@ import { localized } from "@/lib/i18n/localized";
 import { getMessages } from "@/lib/i18n/metadata";
 import { serializeJsonLd } from "@/lib/jsonLd";
 import { toPublicPuzzle } from "@/lib/puzzle/publicPuzzle";
-import { buildHreflangAlternates } from "@/lib/siteUrl";
+import { absoluteUrl, buildHreflangAlternates } from "@/lib/siteUrl";
 import { BOARD_SIZE_LABELS, type Locale } from "@/types";
 
 import { TodayClient } from "../../TodayClient";
@@ -19,7 +19,7 @@ interface Props {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { locale, id } = await params;
   const t = getMessages(locale);
-  const puzzle = await getPuzzle(decodeURIComponent(id));
+  const puzzle = await getPuzzle(id);
   if (!puzzle) {
     return {
       title: t.metadata.puzzles.title,
@@ -27,11 +27,15 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     };
   }
 
-  const title = t.metadata.puzzleDetail.title.replace("{{id}}", puzzle.id);
+  const prompt = localized(puzzle.prompt, locale);
+  const title = `${prompt} · ${t.metadata.puzzleDetail.title.replace("{{id}}", puzzle.id)}`;
   const description = t.metadata.puzzleDetail.description
-    .replace("{{prompt}}", localized(puzzle.prompt, locale))
+    .replace("{{prompt}}", prompt)
     .replace("{{boardSize}}", BOARD_SIZE_LABELS[puzzle.boardSize]);
   const path = localePath(locale, `/puzzles/${encodeURIComponent(puzzle.id)}`);
+  const images = [
+    { url: absoluteUrl(`${path}/preview.png`), width: 1200, height: 630, alt: prompt },
+  ];
 
   return {
     title,
@@ -40,7 +44,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       canonical: path,
       languages: buildHreflangAlternates(`/puzzles/${encodeURIComponent(puzzle.id)}`),
     },
-    openGraph: { title, description, url: path },
+    openGraph: { title, description, url: path, images },
+    twitter: { card: "summary_large_image", title, description, images },
   };
 }
 
@@ -59,15 +64,15 @@ export async function generateStaticParams(): Promise<Array<{ id: string }>> {
 }
 
 export default async function PuzzleDetailPage({ params }: Props) {
-  const { id } = await params;
-  const puzzle = await getPuzzle(decodeURIComponent(id));
+  const { id, locale } = await params;
+  const puzzle = await getPuzzle(id);
   if (!puzzle) notFound();
 
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "Game",
     name: `Go Puzzle ${puzzle.id}`,
-    description: localized(puzzle.prompt, "en"),
+    description: localized(puzzle.prompt, locale),
     genre: "Strategy Game",
     audience: {
       "@type": "Audience",
@@ -85,7 +90,7 @@ export default async function PuzzleDetailPage({ params }: Props) {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(jsonLd) }}
       />
-      <TodayClient puzzle={toPublicPuzzle(puzzle)} />
+      <TodayClient key={puzzle.id} puzzle={toPublicPuzzle(puzzle)} />
     </div>
   );
 }

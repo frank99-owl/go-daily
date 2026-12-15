@@ -1,7 +1,7 @@
 import { getPuzzle } from "@/content/puzzles";
 import { createApiResponse, parseMutationBody } from "@/lib/apiHeaders";
-import { isInBounds, isOccupied } from "@/lib/board/board";
 import { judgeMove } from "@/lib/board/judge";
+import { checkMove, initialPosition } from "@/lib/board/position";
 import { getClientCountry, getClientIP } from "@/lib/clientIp";
 import { getCoachAccess } from "@/lib/coach/coachAccess";
 import { captureCoachFailed } from "@/lib/coach/coachAnalytics";
@@ -73,7 +73,7 @@ export async function POST(request: Request) {
   // 2. Rate limiting
   const ip = getClientIP(request);
   const countryCode = getClientCountry(request);
-  const limitRes = await checkRateLimit(rateLimiter, ip, "[coach]", undefined, false);
+  const limitRes = await checkRateLimit(rateLimiter, ip, "[coach]", { failOpen: false });
   if (limitRes) return limitRes;
 
   if (isGuest) {
@@ -110,7 +110,7 @@ export async function POST(request: Request) {
   // 4. Validate puzzle & move
   const puzzle = await getPuzzle(puzzleId);
   if (!puzzle) return errorResponse("Unknown puzzleId.", 404);
-  if (!isInBounds(userMove, puzzle.boardSize) || isOccupied(puzzle.stones, userMove)) {
+  if (!checkMove(initialPosition(puzzle), userMove).legal) {
     return errorResponse("Invalid move.", 400);
   }
 

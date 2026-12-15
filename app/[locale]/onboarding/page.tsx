@@ -67,6 +67,7 @@ export default async function OnboardingPage({
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(jsonLd) }}
       />
       <TodayClient
+        key={puzzle.id}
         puzzle={toPublicPuzzle(puzzle)}
         metaLabel={t.onboarding.metaLabel.replace("{{count}}", String(poolCount))}
         mode="onboarding"

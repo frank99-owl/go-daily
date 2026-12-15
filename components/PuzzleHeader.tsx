@@ -12,14 +12,14 @@ export function PuzzleHeader({ puzzle, metaLabel }: { puzzle: PublicPuzzle; meta
   const boardSizeLabel = t.puzzles.boardSize[boardSizeKey];
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex items-center gap-3 text-sm text-ink-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink-2">
         <span>{primaryMeta}</span>
         <span className="h-1 w-1 rounded-full bg-[color:var(--color-line)]" />
         <span>{t.tags[puzzle.tag]}</span>
         <span className="h-1 w-1 rounded-full bg-[color:var(--color-line)]" />
         <span>{boardSizeLabel}</span>
         <span className="h-1 w-1 rounded-full bg-[color:var(--color-line)]" />
-        <span>
+        <span className="whitespace-nowrap">
           {t.home.difficulty} {"★".repeat(puzzle.difficulty)}
           <span className="text-[color:var(--color-line)]">
             {"★".repeat(5 - puzzle.difficulty)}

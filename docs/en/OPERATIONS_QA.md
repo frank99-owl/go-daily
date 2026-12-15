@@ -45,6 +45,12 @@ The default preflight checks local configuration and files. Use `npm run preflig
 3. Check existing open sessions from before migration separately. The new checkout reservation begins when the new route serves its first request. Use Stripe test mode for parallel checkouts, switching intervals, failed renewals, cancellation and delayed webhook delivery.
 4. Vercel runs `/api/cron/stripe-reconcile` daily at 03:00 UTC using `CRON_SECRET`. Each run checks up to 40 least recently synced nonterminal subscriptions and 40 oldest checkout sessions. The job updates local access, clears expired or reconciled attempts and reports partial failures with HTTP 503. Watch for repeated failures or a growing backlog. It does not issue charges, refunds or emails.
 
+### Release checks for puzzle study
+
+1. Build, then run `npm run test:e2e`. With `E2E_BASE_URL` unset, Playwright runs the app and a local limiter fixture. The fixture tests the HTTP path. Use an isolated Redis instance to verify counters, expiry and short-circuiting.
+2. On `/en/puzzles/p-00003`, zoom in and submit (2,1). Try White at (5,2) to capture one stone. Undo, compare with the solution and retry. Only the submission should change the attempt history. Check both social image tags point to `preview.png` and that the image returns a 1200 × 630 PNG of the starting position.
+3. After deployment, check `/api/health`, `/en/pricing`, `/zh/today` and a puzzle. Use the previous healthy deployment for rollback. No new migration is required for the study feature.
+
 ## 4. Quality Assurance Plan
 
 ### Automated Coverage (Vitest)

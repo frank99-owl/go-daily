@@ -12,9 +12,11 @@ import { createApiResponse } from "@/lib/apiHeaders";
  *   services on your own.
  */
 
+type LimitKeys = string | readonly [string, string];
+
 export interface RateLimiter {
-  /** Return true when the key has exceeded its allowance. */
-  isLimited(key: string): boolean | Promise<boolean>;
+  /** Consume in order, stopping at the first exhausted bucket. */
+  isLimited(keys: LimitKeys): boolean | Promise<boolean>;
 }
 
 const DEFAULT_WINDOW_MS = 60_000;
@@ -33,24 +35,29 @@ export function isRateLimiterConfigurationError(
   return error instanceof Error && error.name === "RateLimiterConfigurationError";
 }
 
+// Preserve the sequential checks: even a rejection at the second bucket
+// counts against the first. Never create a second bucket after an IP denial.
 const RATE_LIMIT_SCRIPT = `
-local key = KEYS[1]
 local now = tonumber(ARGV[1])
 local window_ms = tonumber(ARGV[2])
 local max_requests = tonumber(ARGV[3])
 local member = ARGV[4]
 local window_start = now - window_ms
 
-redis.call("ZREMRANGEBYSCORE", key, 0, window_start)
-local count = redis.call("ZCARD", key)
+for i = 1, #KEYS do
+  local key = KEYS[i]
+  redis.call("ZREMRANGEBYSCORE", key, 0, window_start)
+  local count = redis.call("ZCARD", key)
 
-if count >= max_requests then
+  if count >= max_requests then
+    redis.call("PEXPIRE", key, window_ms)
+    return 1
+  end
+
+  redis.call("ZADD", key, now, member)
   redis.call("PEXPIRE", key, window_ms)
-  return 1
 end
 
-redis.call("ZADD", key, now, member)
-redis.call("PEXPIRE", key, window_ms)
 return 0
 `;
 
@@ -80,12 +87,17 @@ export class MemoryRateLimiter implements RateLimiter {
     }
   }
 
-  isLimited(key: string): boolean {
+  isLimited(keys: LimitKeys): boolean {
     const now = Date.now();
+    if (typeof keys === "string") return this.consume(keys, now);
+    return keys.some((key) => this.consume(key, now));
+  }
+
+  private consume(key: string, now: number): boolean {
     const windowStart = now - this.windowMs;
 
-    if (this.hits.size >= this.maxEntries) {
-      // If over cap, drop the oldest key.
+    if (!this.hits.has(key) && this.hits.size >= this.maxEntries) {
+      // Only a new bucket needs room. Never evict the key being checked.
       const oldest = this.hits.keys().next().value;
       if (oldest) this.hits.delete(oldest);
     }
@@ -101,7 +113,7 @@ export class MemoryRateLimiter implements RateLimiter {
   }
 }
 
-/** Upstash Redis-backed fixed-window rate limiter.
+/** Upstash Redis-backed sliding-window rate limiter.
  *  Suitable for production multi-instance deployments. */
 export class UpstashRateLimiter implements RateLimiter {
   private redis: Redis;
@@ -120,49 +132,48 @@ export class UpstashRateLimiter implements RateLimiter {
     this.script = this.redis.createScript<number>(RATE_LIMIT_SCRIPT);
   }
 
-  async isLimited(key: string): Promise<boolean> {
+  async isLimited(keys: LimitKeys): Promise<boolean> {
     const now = Date.now();
-    const redisKey = `ratelimit:${key}`;
-    const limited = await this.script.exec(
-      [redisKey],
-      [String(now), String(this.windowMs), String(this.maxRequests), `${now}-${Math.random()}`],
-    );
+    const redisKeys = (typeof keys === "string" ? [keys] : keys).map((key) => `ratelimit:${key}`);
+    const limited = await this.script.exec(redisKeys, [
+      String(now),
+      String(this.windowMs),
+      String(this.maxRequests),
+      `${now}-${Math.random()}`,
+    ]);
 
+    // Only an explicit 0 is an allow. Unexpected provider replies must
+    // follow the same outage policy as transport failures.
+    if (limited !== 0 && limited !== 1) throw new Error("Unexpected rate limiter response");
     return limited === 1;
   }
 }
 
-/** Factory — returns Upstash implementation if environment variables are present.
- *  Otherwise falls back to MemoryRateLimiter (dev only).
- *  In production without Upstash, throws on first use (not at import time)
- *  so that `next build` can still collect page data without env vars. */
 /**
  * Check rate limit with standardized error handling.
  * Returns a 429/503 Response if limited or misconfigured, null if allowed.
- *
- * @param failOpen - When true (default), non-configuration errors allow the request through.
- *                   Set to false for critical routes where a limiter outage should block requests.
+ * Critical routes set failOpen to false to block requests on a backend outage.
  */
 export async function checkRateLimit(
   limiter: RateLimiter,
-  key: string,
+  keys: LimitKeys,
   context: string,
-  extra?: Record<string, unknown>,
-  failOpen = true,
+  { failOpen = true }: { failOpen?: boolean } = {},
 ): Promise<Response | null> {
   try {
-    if (await limiter.isLimited(key)) {
+    if (await limiter.isLimited(keys)) {
       return createApiResponse({ error: "Too many requests, slow down." }, { status: 429 });
     }
   } catch (err) {
+    // Keys can identify visitors and provider diagnostics can contain request data.
     if (isRateLimiterConfigurationError(err)) {
-      console.error(`${context} rate limiter unavailable`, { key, ...extra, err });
+      console.error(`${context} rate limiter unavailable`);
       return createApiResponse({ error: "Rate limiter unavailable." }, { status: 503 });
     }
     if (failOpen) {
-      console.warn(`${context} rate limiter failed open`, { key, ...extra, err });
+      console.warn(`${context} rate limiter failed open`);
     } else {
-      console.error(`${context} rate limiter failed closed`, { key, ...extra, err });
+      console.error(`${context} rate limiter failed closed`);
       return createApiResponse({ error: "Rate limiter unavailable." }, { status: 503 });
     }
   }

@@ -2,12 +2,13 @@
 
 import { Brain, CheckCircle2, Circle, Lightbulb, Shuffle, Target } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 
-import { GoBoard } from "@/components/GoBoard";
 import { LocalizedLink } from "@/components/LocalizedLink";
+import { PuzzleBoard } from "@/components/PuzzleBoard";
 import { PuzzleHeader } from "@/components/PuzzleHeader";
 import { useCurrentUser } from "@/lib/auth/auth";
+import { checkMove, initialPosition } from "@/lib/board/position";
 import { useLocale } from "@/lib/i18n/i18n";
 import { localePath } from "@/lib/i18n/localePath";
 import { track } from "@/lib/posthog/events";
@@ -17,6 +18,7 @@ import {
   saveOnboardingPreference,
   saveOnboardingPreferenceToAccount,
 } from "@/lib/puzzle/onboardingPreference";
+import { attemptKey } from "@/lib/storage/attemptKey";
 import { createAttemptRecord, loadAttempts, saveAttempt } from "@/lib/storage/storage";
 import { createSyncStorage } from "@/lib/storage/syncStorage";
 import type { Coord, PublicPuzzle } from "@/types";
@@ -55,6 +57,9 @@ export function TodayClient({
   const [pending, setPending] = useState<Coord | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [randomPending, setRandomPending] = useState(false);
+  const [navigating, startNavigation] = useTransition();
+  const busy = submitting || navigating || randomPending;
+  const start = useMemo(() => initialPosition(puzzle), [puzzle]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [randomError, setRandomError] = useState<string | null>(null);
   const [hintIndex, setHintIndex] = useState(0);
@@ -114,16 +119,31 @@ export function TodayClient({
   }, [dailyLevel, mode, onboardingLevel, showRandomAction, user?.id]);
 
   const selectMove = (coord: Coord) => {
+    if (busy) return;
+    if (!checkMove(start, coord).legal) {
+      setPending(null);
+      setSubmitError(t.board.illegal);
+      return;
+    }
+    setSubmitError(null);
     setPending(coord);
     if (firstMoveTrackedRef.current) return;
     firstMoveTrackedRef.current = true;
+    track("puzzle_move_selected", {
+      ...entryRef.current,
+      locale,
+      source,
+      tag: puzzle.tag,
+      difficulty: puzzle.difficulty,
+      contentTier,
+    });
     if (mode === "onboarding") {
       track("first_move_played", { locale, level: onboardingLevel, source: "onboarding" });
     }
   };
 
   const submit = async () => {
-    if (!pending || submitting) return;
+    if (!pending || busy) return;
     setSubmitting(true);
     setSubmitError(null);
 
@@ -137,16 +157,17 @@ export function TodayClient({
           userMove: pending,
         }),
       });
-      data = (await response.json()) as PuzzleAttemptResponse;
       if (!response.ok) {
-        throw new Error(data.error ?? `Request failed (${response.status})`);
+        setSubmitError(response.status === 429 ? t.board.rateLimited : t.board.submitError);
+        setSubmitting(false);
+        return;
       }
+      data = (await response.json()) as PuzzleAttemptResponse;
       if (typeof data.correct !== "boolean" || !data.revealToken) {
         throw new Error("Invalid attempt response.");
       }
-    } catch (err) {
-      console.error("[puzzle] failed to submit attempt", err);
-      setSubmitError(err instanceof Error ? err.message : "Failed to submit move.");
+    } catch {
+      setSubmitError(t.board.submitError);
       setSubmitting(false);
       return;
     }
@@ -162,7 +183,9 @@ export function TodayClient({
       await syncStorage.saveAttempt(record);
     } catch (err) {
       console.error("[sync] unavailable, falling back to local storage", err);
-      saveAttempt(record);
+      // The signed-in queue can fail after the local write succeeded.
+      if (!loadAttempts().some((item) => attemptKey(item) === attemptKey(record)))
+        saveAttempt(record);
     }
 
     track("puzzle_solved", {
@@ -190,17 +213,18 @@ export function TodayClient({
       mode === "onboarding"
         ? `/result?id=${encodeURIComponent(puzzle.id)}&source=onboarding&level=${onboardingLevel}`
         : `/result?id=${encodeURIComponent(puzzle.id)}`;
-    router.push(localePath(locale, nextPath));
+    startNavigation(() => router.push(localePath(locale, nextPath)));
     setSubmitting(false);
   };
 
   const resetPending = () => {
+    if (busy) return;
     setPending(null);
     setSubmitError(null);
   };
 
   const pickRandomPuzzle = async () => {
-    if (randomPending) return;
+    if (busy) return;
     setRandomPending(true);
     setRandomError(null);
 
@@ -229,10 +253,11 @@ export function TodayClient({
         recommendationType: "same-level",
         level: dailyLevel,
       });
-      router.push(localePath(locale, `/puzzles/${encodeURIComponent(data.puzzleId)}`));
+      const nextPath = localePath(locale, `/puzzles/${encodeURIComponent(data.puzzleId)}`);
+      startNavigation(() => router.push(nextPath));
     } catch (err) {
       console.warn("[today] failed to pick random puzzle", err);
-      setRandomError(err instanceof Error ? err.message : "Failed to pick a random puzzle.");
+      setRandomError(t.board.nextError);
     } finally {
       setRandomPending(false);
     }
@@ -241,6 +266,9 @@ export function TodayClient({
   const handleKeyDownCapture: React.KeyboardEventHandler<HTMLDivElement> = (event) => {
     const target = event.target as HTMLElement | null;
     if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
       target?.tagName === "INPUT" ||
       target?.tagName === "TEXTAREA" ||
       target?.isContentEditable
@@ -275,7 +303,7 @@ export function TodayClient({
             onClick={() => {
               void pickRandomPuzzle();
             }}
-            disabled={randomPending}
+            disabled={busy}
             title={t.home.randomPracticeTitle}
             aria-label={t.home.randomPracticeTitle}
             className="inline-flex shrink-0 items-center gap-2 self-start rounded-full border border-white/10 bg-white/[0.03] px-3 py-2 text-xs font-medium text-white/55 transition-colors hover:border-[color:var(--color-accent)]/40 hover:text-white disabled:cursor-wait disabled:opacity-50"
@@ -290,21 +318,24 @@ export function TodayClient({
           {randomError}
         </p>
       )}
-      {/* w-full below md: as a shrink-to-fit flex item this div would size to
-          the board's fixed maxPx and overflow narrow phone viewports.
-          520px matches the GoBoard maxPx default. */}
-      <div className="mx-auto w-full max-w-[520px] md:w-auto md:max-w-none">
-        <GoBoard
-          size={puzzle.boardSize}
-          stones={puzzle.stones}
-          toPlay={puzzle.toPlay}
-          userMove={pending}
-          onPlay={selectMove}
-          boardStyle="dark"
-          keyboardEnabled
-          focusOnMount
-        />
-      </div>
+      <PuzzleBoard
+        puzzle={puzzle}
+        status={
+          pending && (
+            <>
+              {t.board.submitted} · ({pending.x},{pending.y})
+            </>
+          )
+        }
+        keyboardHint={t.home.keyboardShortcuts}
+        stones={puzzle.stones}
+        toPlay={puzzle.toPlay}
+        userMove={pending}
+        onPlay={selectMove}
+        disabled={busy}
+        keyboardEnabled
+        focusOnMount
+      />
       {mode === "onboarding" && (
         <section className="rounded-lg border border-[color:var(--color-accent)]/20 bg-[color:var(--color-accent)]/[0.06] p-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -340,17 +371,12 @@ export function TodayClient({
           </div>
         </section>
       )}
-      <div className="flex flex-col gap-2 text-center text-sm text-white/45">
-        <p>{t.home.boardCoordinateHint}</p>
-        {/* Keyboard hints are meaningless on touch-only phones. */}
-        <p className="hidden md:block">{t.home.keyboardShortcuts}</p>
-      </div>
       <div className="flex items-center justify-center gap-3">
         <button
           type="button"
           onClick={resetPending}
-          disabled={!pending}
-          className="px-4 py-2 rounded-full border border-white/10 text-sm text-white/60 hover:text-white disabled:opacity-40 transition-colors"
+          disabled={!pending || busy}
+          className="max-md:min-h-11 px-4 py-2 rounded-full border border-white/10 text-sm text-white/60 hover:text-white disabled:opacity-40 transition-colors"
         >
           {t.home.reset}
         </button>
@@ -359,10 +385,14 @@ export function TodayClient({
           onClick={() => {
             void submit();
           }}
-          disabled={!pending || submitting}
-          className="px-5 py-2 rounded-full bg-white/10 text-white text-sm font-medium disabled:opacity-40 hover:bg-[var(--color-accent)] hover:text-black transition-colors"
+          disabled={!pending || busy}
+          className="max-md:min-h-11 px-5 py-2 rounded-full bg-white/10 text-white text-sm font-medium disabled:opacity-40 enabled:hover:bg-[var(--color-accent)] enabled:hover:text-black transition-colors"
         >
-          {mode === "onboarding" ? t.onboarding.submitFirst : t.home.submit}
+          {submitting
+            ? t.board.checking
+            : mode === "onboarding"
+              ? t.onboarding.submitFirst
+              : t.home.submit}
         </button>
       </div>
       {submitError && (

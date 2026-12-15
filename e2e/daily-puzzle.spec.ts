@@ -24,16 +24,27 @@ test.describe("daily puzzle", () => {
     const board = page.locator('canvas[aria-label^="Go board"]').first();
     await expect(board).toBeVisible();
 
-    const box = await board.boundingBox();
-    expect(box).not.toBeNull();
-
-    // Click the centre point. Whether it is the right answer or not, the app
-    // must move the visitor on to a judged result rather than sitting still.
-    await board.click({ position: { x: box!.width / 2, y: box!.height / 2 } });
-
-    await expect
-      .poll(async () => new URL(page.url()).pathname, { timeout: 15_000 })
-      .toMatch(/\/(result|today)/);
+    // Use the first unoccupied point near the centre. A randomly selected
+    // puzzle may already have a stone on the exact centre intersection.
+    const boardControl = page.getByRole("group", { name: /Go board/ });
+    await boardControl.press("Enter");
+    const confirm = page.getByRole("button", { name: "Confirm move" });
+    if (await confirm.isDisabled()) {
+      // A vacant centre may also be suicide. The outer edge is usually empty.
+      const box = await board.boundingBox();
+      await board.click({ position: { x: box!.width * 0.94, y: box!.height * 0.94 } });
+    }
+    await expect(confirm).toBeEnabled();
+    const judged = page.waitForResponse("**/api/puzzle/attempt");
+    const revealed = page.waitForResponse("**/api/puzzle/reveal");
+    await confirm.click();
+    expect((await judged).status()).toBe(200);
+    await expect(page).toHaveURL(/\/en\/result\?id=.+/);
+    expect((await revealed).status()).toBe(200);
+    await expect(page.getByText(/^(Correct!|Not quite)$/)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /^(Play solution|View solution)$/ }),
+    ).toBeVisible();
   });
 
   test("keeps the puzzle collection browsable", async ({ page }) => {

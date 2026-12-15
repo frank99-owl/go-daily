@@ -3,60 +3,18 @@
 import { Download, Link2, Share2 } from "lucide-react";
 import { useRef, useState } from "react";
 
-import { fullWindow, starPoints, type BoardWindow } from "@/lib/board/board";
+import { computeCrop, fullWindow, starPoints } from "@/lib/board/board";
 import { useLocale } from "@/lib/i18n/i18n";
 import { localePath } from "@/lib/i18n/localePath";
 import { localized } from "@/lib/i18n/localized";
 import { absoluteUrl } from "@/lib/siteUrl";
-import type { Locale, PublicPuzzle, Stone } from "@/types";
+import type { Locale, PublicPuzzle } from "@/types";
 
 type Props = {
   puzzle: PublicPuzzle;
-  correct: boolean;
+  correct: boolean | null;
   elapsedSeconds?: number;
 };
-
-const CROP_PAD = 2;
-
-/** Compute bounding box of stones + padding, kept square and inside the one-based board. */
-export function computeCrop(size: number, stones: Stone[]): BoardWindow {
-  if (stones.length === 0) return fullWindow(size);
-
-  let xMin = size,
-    xMax = 0,
-    yMin = size,
-    yMax = 0;
-  for (const s of stones) {
-    if (s.x < xMin) xMin = s.x;
-    if (s.x > xMax) xMax = s.x;
-    if (s.y < yMin) yMin = s.y;
-    if (s.y > yMax) yMax = s.y;
-  }
-
-  xMin = Math.max(1, xMin - CROP_PAD);
-  yMin = Math.max(1, yMin - CROP_PAD);
-  xMax = Math.min(size, xMax + CROP_PAD);
-  yMax = Math.min(size, yMax + CROP_PAD);
-
-  const w = xMax - xMin + 1;
-  const h = yMax - yMin + 1;
-  const dim = Math.max(w, h);
-
-  if (w < dim) {
-    const extra = dim - w;
-    if (xMin === 1) xMax = Math.min(size, xMax + extra);
-    else xMin = Math.max(1, xMin - extra);
-    if (xMax - xMin + 1 < dim) xMax = Math.min(size, xMin + dim - 1);
-  }
-  if (h < dim) {
-    const extra = dim - h;
-    if (yMin === 1) yMax = Math.min(size, yMax + extra);
-    else yMin = Math.max(1, yMin - extra);
-    if (yMax - yMin + 1 < dim) yMax = Math.min(size, yMin + dim - 1);
-  }
-
-  return { xMin, xMax, yMin, yMax };
-}
 
 /** Verdict font matches the Hero title font per locale. */
 function getVerdictFont(locale: Locale): string {
@@ -136,12 +94,18 @@ export function ShareCard({ puzzle, correct, elapsedSeconds }: Props) {
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     for (let i = win.xMin; i <= win.xMax; i++) {
-      ctx.moveTo(boardX + px_(i), boardY + py_(win.yMin));
-      ctx.lineTo(boardX + px_(i), boardY + py_(win.yMax));
+      ctx.moveTo(boardX + px_(i), win.yMin === 1 ? boardY + py_(win.yMin) : boardY);
+      ctx.lineTo(
+        boardX + px_(i),
+        win.yMax === puzzle.boardSize ? boardY + py_(win.yMax) : boardY + boardPx,
+      );
     }
     for (let j = win.yMin; j <= win.yMax; j++) {
-      ctx.moveTo(boardX + px_(win.xMin), boardY + py_(j));
-      ctx.lineTo(boardX + px_(win.xMax), boardY + py_(j));
+      ctx.moveTo(win.xMin === 1 ? boardX + px_(win.xMin) : boardX, boardY + py_(j));
+      ctx.lineTo(
+        win.xMax === puzzle.boardSize ? boardX + px_(win.xMax) : boardX + boardPx,
+        boardY + py_(j),
+      );
     }
     ctx.stroke();
 
@@ -207,7 +171,7 @@ export function ShareCard({ puzzle, correct, elapsedSeconds }: Props) {
     ctx.fillText("GO-DAILY", 50, 70);
 
     // ── Top-right verdict (matches Hero title font per locale, white) ──
-    const verdict = correct ? t.result.correct : t.result.wrong;
+    const verdict = correct === null ? "" : correct ? t.result.correct : t.result.wrong;
     const verdictFont = getVerdictFont(locale);
 
     ctx.fillStyle = "#ffffff";
@@ -261,7 +225,8 @@ export function ShareCard({ puzzle, correct, elapsedSeconds }: Props) {
       const shareData: ShareData = {
         files: [file],
         title: "go-daily",
-        text: `${prompt} · ${correct ? t.result.correct : t.result.wrong}`,
+        text:
+          correct === null ? prompt : `${prompt} · ${correct ? t.result.correct : t.result.wrong}`,
         url: puzzleUrl,
       };
       const nav = navigator as Navigator & {

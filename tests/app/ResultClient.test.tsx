@@ -19,6 +19,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/storage/storage", () => ({
   getAttemptFor: vi.fn(),
   getAttemptsFor: vi.fn(),
+  isAttemptStorageTemporary: vi.fn(() => false),
   loadAttempts: vi.fn(),
   replaceAttempts: vi.fn(),
 }));
@@ -85,7 +86,7 @@ function prepareCorrectResult(earlierAttempts: AttemptRecord[] = []) {
 function renderRecommendationResult() {
   return render(
     <LocaleProvider initialLocale="en">
-      <ResultClient initialPuzzle={recommendationPuzzle} todayPuzzleId="cld-999" />
+      <ResultClient initialPuzzle={recommendationPuzzle} />
     </LocaleProvider>,
   );
 }
@@ -158,7 +159,6 @@ describe("ResultClient keyboard support", () => {
             source: "2026-04-21",
             coachAvailable: false,
           }}
-          todayPuzzleId="cld-999"
         />
       </LocaleProvider>,
     );
@@ -235,7 +235,6 @@ describe("ResultClient keyboard support", () => {
             source: "2026-04-21",
             coachAvailable: false,
           }}
-          todayPuzzleId="cld-999"
         />
       </LocaleProvider>,
     );
@@ -310,7 +309,6 @@ describe("ResultClient keyboard support", () => {
             source: "2026-04-21",
             coachAvailable: false,
           }}
-          todayPuzzleId="cld-999"
         />
       </LocaleProvider>,
     );
@@ -327,6 +325,7 @@ describe("ResultClient keyboard support", () => {
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Play solution" })).toBeInTheDocument();
     });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
       "/api/puzzle/attempt",
@@ -338,6 +337,79 @@ describe("ResultClient keyboard support", () => {
         }),
       }),
     );
+  });
+
+  it.each([
+    [429, "Please wait a moment"],
+    [503, "Couldn’t load the solution"],
+    [200, "Couldn’t load the solution"],
+  ])(
+    "keeps practice available after a %s reveal response and re-fetches only on request",
+    async (status, message) => {
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({}, { status }));
+      renderRecommendationResult();
+      expect(await screen.findByRole("alert")).toHaveTextContent(message);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Try a reply" }));
+      fireEvent.keyDown(screen.getByRole("group"), { key: "Enter" });
+      expect(screen.getByText("Black to play")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "Reload solution" }));
+      expect(await screen.findByRole("button", { name: "Play solution" })).toBeVisible();
+      expect(screen.getByText("Black to play")).toBeVisible();
+      expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([
+        "/api/puzzle/reveal",
+        "/api/puzzle/reveal",
+      ]);
+      expect(replaceAttempts).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not assign a verdict or start a request for an unplayed puzzle", async () => {
+    vi.mocked(getAttemptFor).mockReturnValue(null);
+    vi.mocked(getAttemptsFor).mockReturnValue([]);
+    renderRecommendationResult();
+    expect(await screen.findByRole("link", { name: "Play this puzzle" })).toHaveAttribute(
+      "href",
+      "/en/puzzles/cld-001",
+    );
+    expect(screen.queryByText("Not quite")).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(getAllSummariesMock).not.toHaveBeenCalled();
+    expect(trackMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves a keyboard practice line through comparisons and counts unique actions only", async () => {
+    renderRecommendationResult();
+    const compare = await screen.findByRole("button", { name: "Play solution" });
+    const explore = screen.getByRole("button", { name: "Try a reply" });
+    fireEvent.click(explore);
+    const board = screen.getByRole("group");
+    fireEvent.keyDown(board, { key: "ArrowRight" });
+    fireEvent.keyDown(board, { key: "Enter" });
+    fireEvent.keyDown(board, { key: "ArrowDown" });
+    fireEvent.keyDown(board, { key: "Enter" });
+    expect(screen.getByText("(11,11)")).toBeVisible();
+    fireEvent.click(compare);
+    fireEvent.click(screen.getByRole("button", { name: "Back to my line" }));
+    expect(screen.getByText("(11,11)")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(screen.getByText("(11,10)")).toBeVisible();
+    fireEvent.keyDown(board, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Play solution" }));
+    const study = trackMock.mock.calls.filter(([name]) => name === "puzzle_study");
+    expect(study.map(([, data]) => data.action)).toEqual(["explore", "play_reply"]);
+    expect(study[1][1]).toEqual({
+      locale: "en",
+      source: "result",
+      result: "wrong",
+      tag: "life-death",
+      difficulty: 2,
+      contentTier: "basic-explained",
+      action: "play_reply",
+    });
+    expect(trackMock.mock.calls.filter(([name]) => name === "solution_viewed")).toHaveLength(1);
+    expect(replaceAttempts).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("frames onboarding results around explanation and saved review", async () => {
@@ -361,7 +433,6 @@ describe("ResultClient keyboard support", () => {
             source: "2026-04-21",
             coachAvailable: false,
           }}
-          todayPuzzleId="cld-999"
           source="onboarding"
           onboardingLevel="intermediate"
         />
@@ -371,9 +442,9 @@ describe("ResultClient keyboard support", () => {
     expect(screen.getByText("First puzzle complete")).toBeInTheDocument();
     expect(screen.getByText("Keep this training session")).toBeInTheDocument();
 
-    await waitFor(() => {
-      expect(screen.getByText("Take the vital point.")).toBeInTheDocument();
-    });
+    expect(screen.queryByText("Take the vital point.")).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Play solution" }));
+    expect(screen.getByText("Take the vital point.")).toBeInTheDocument();
     expect(screen.getByText("Likely mistake pattern")).toBeInTheDocument();
     expect(screen.getByText("Stay on this training path")).toBeInTheDocument();
 
@@ -435,7 +506,6 @@ describe("ResultClient keyboard support", () => {
             source: "2026-04-21",
             coachAvailable: false,
           }}
-          todayPuzzleId="cld-999"
           source="onboarding"
           onboardingLevel="intermediate"
         />
@@ -503,7 +573,6 @@ describe("ResultClient keyboard support", () => {
             source: "2026-04-21",
             coachAvailable: false,
           }}
-          todayPuzzleId="cld-999"
         />
       </LocaleProvider>,
     );
@@ -565,7 +634,6 @@ describe("ResultClient keyboard support", () => {
             source: "2026-04-21",
             coachAvailable: false,
           }}
-          todayPuzzleId="cld-999"
         />
       </LocaleProvider>,
     );
@@ -659,6 +727,7 @@ describe("ResultClient keyboard support", () => {
 
     renderRecommendationResult();
     fireEvent.click(await screen.findByRole("button", { name: "Try slightly harder" }));
+    expect(getAllSummariesMock).not.toHaveBeenCalled();
 
     await waitFor(() => expect(push).toHaveBeenCalledWith("/en/puzzles/next-difficulty-3"));
     expect(fetchMock).toHaveBeenCalledWith(
@@ -702,7 +771,15 @@ describe("ResultClient keyboard support", () => {
   });
 
   it("waits for summaries before allowing a next puzzle and recovers when loading fails", async () => {
-    prepareCorrectResult();
+    prepareCorrectResult([
+      {
+        puzzleId: "another-position",
+        correct: false,
+        solvedAtMs: 100,
+        date: "2026-04-20",
+        userMove: { x: 1, y: 1 },
+      },
+    ]);
     let rejectSummaries!: (error: Error) => void;
     getAllSummariesMock.mockReturnValue(
       new Promise((_, reject) => {
@@ -714,6 +791,7 @@ describe("ResultClient keyboard support", () => {
     renderRecommendationResult();
 
     expect(screen.getByRole("button", { name: "Finding next puzzle…" })).toBeDisabled();
+    expect(getAllSummariesMock).toHaveBeenCalledTimes(1);
     await act(async () => rejectSummaries(new Error("Index unavailable")));
     expect(await screen.findByRole("button", { name: "Try slightly harder" })).toBeEnabled();
     expect(warn).toHaveBeenCalledWith(
@@ -763,7 +841,6 @@ describe("ResultClient keyboard support", () => {
             source: "2026-04-21",
             coachAvailable: false,
           }}
-          todayPuzzleId="cld-999"
         />
       </LocaleProvider>,
     );
@@ -777,7 +854,7 @@ describe("ResultClient keyboard support", () => {
     expect(screen.queryByText("Likely mistake pattern")).not.toBeInTheDocument();
   });
 
-  it("passes the coach-eligible boundary into CoachDialogue", async () => {
+  it("does not open a disabled chat or query usage for a restricted puzzle", async () => {
     render(
       <LocaleProvider initialLocale="en">
         <ResultClient
@@ -811,18 +888,17 @@ describe("ResultClient keyboard support", () => {
               },
             },
           }}
-          todayPuzzleId="cld-999"
         />
       </LocaleProvider>,
     );
 
-    await waitFor(() => {
-      expect(screen.getByText("coach-eligible")).toBeInTheDocument();
-    });
-    expect(screen.getByTestId("coach-dialogue")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Play solution" })).toBeVisible();
+    expect(screen.queryByText(/AI coaching is unavailable/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("coach-dialogue")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ask the coach" })).not.toBeInTheDocument();
   });
 
-  it("shows CoachDialogue for full coach-ready puzzles", async () => {
+  it("only mounts a full coach on request and preserves the session across collapses", async () => {
     render(
       <LocaleProvider initialLocale="en">
         <ResultClient
@@ -856,14 +932,20 @@ describe("ResultClient keyboard support", () => {
               },
             },
           }}
-          todayPuzzleId="cld-999"
         />
       </LocaleProvider>,
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId("coach-dialogue")).toBeInTheDocument();
-    });
+    const button = await screen.findByRole("button", { name: "Ask the coach" });
+    expect(screen.queryByTestId("coach-dialogue")).not.toBeInTheDocument();
+    fireEvent.click(button);
+    const coach = await screen.findByTestId("coach-dialogue");
+    expect(coach).toBeVisible();
+    fireEvent.click(button);
+    expect(coach).not.toBeVisible();
+    fireEvent.click(button);
+    expect(screen.getByTestId("coach-dialogue")).toBe(coach);
+    expect(coach).toBeVisible();
     expect(screen.queryByText("coach-ready")).not.toBeInTheDocument();
   });
 });

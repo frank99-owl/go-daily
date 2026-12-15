@@ -46,7 +46,9 @@ npm run preflight:prod
 npm run preflight:prod -- --check-remote --stripe-mode=live
 ```
 
-live 模式检查：Stripe Live Key 有效性、Supabase 表与 RLS 状态、Resend 邮件健康度以及多语言 Key 的一致性。默认本地模式只检查环境变量形态、关键页面/API 文件、SEO、PWA/offline、错误体验、邮件发送安全边界、Stripe 本地边界与轻量性能预算，不得依赖这些外部系统成功。
+默认预检只检查本地配置和文件。`--check-remote` 只读核对 Supabase 表列和 Stripe 价格。RLS 策略、授权、Webhook 投递、邮件投递和翻译键需分别验证。
+
+结账依赖 `0012_stripe_checkout_attempts.sql`，只有 `service_role` 可通过应用访问。回滚代码时保留表和待处理记录。每日对账会写入权益，不能作为探活接口。
 
 `npm run email:smoketest` 默认同样是本地 dry-run：只检查 `RESEND_API_KEY` / `EMAIL_FROM` 是否存在以及 sender 形态，不查询 Resend、不发信。只有在单独审批后才使用：
 
@@ -76,6 +78,12 @@ npx tsc --noEmit
 - `/api/coach`：确认 promptGuard 拦截发生在题目查询、配额写入和模型调用之前；确认请求体、历史上下文、输出 token、超时、配额、限流和失败回滚均有边界。
 - `lib/posthog/server.ts`：确认服务端 distinctId 哈希后发送，且敏感属性 key/value 会阻断事件。
 - `lib/redact.ts`、`/api/report-error`、`lib/apiHeaders.ts`：确认客户端错误报告写入日志前会清理邮箱、URL query/hash 和 token；API 5xx 只记录状态码和错误码（`[api-5xx]`）。
+
+### 复盘功能发布验收
+
+1. 构建后执行 `npm run test:e2e`。未设置 `E2E_BASE_URL` 时，Playwright 启动本地应用和模拟限流服务。这组测试验证 HTTP 流程。计数、过期和提前终止需在隔离的 Redis 实例上验证。
+2. 打开 `/en/puzzles/p-00003`，放大后提交 (2,1)。试下白棋 (5,2) 应提一子。悔棋、对照正解、重做原题，确认只有提交才增加记录。核对两种社交图片标签均指向 `preview.png`，图片为 1200 × 630 的初始棋形。
+3. 部署后检查 `/api/health`、`/en/pricing`、`/zh/today` 和单题页。需要回滚时选择上一个健康部署。复盘功能不需要新迁移。
 
 ## 4. 质量保障计划
 

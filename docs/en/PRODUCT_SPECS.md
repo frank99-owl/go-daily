@@ -21,9 +21,9 @@ Logged-in browsers register or refresh their `user_devices` row through `POST /a
 
 `past_due` Stripe subscriptions do not keep Pro indefinitely. `lib/entitlements.ts` only treats `past_due` as Pro through `current_period_end + 7 days`, and for a `past_due` subscription the webhook stores the last paid moment there — the start of the period Stripe has already opened for the unpaid renewal — so the grace is 7 days from the failed renewal (before 2026-11 it stored that period's end, which made the grace the whole unpaid period plus 7 days); missing or expired period-end data falls back to Free unless an unexpired `manual_grants` row applies. The `/admin` Operations Snapshot reports in-grace versus expired `past_due` counts for follow-up.
 
-### Cache Strategy (Next.js 16)
+### Resolving access
 
-We utilize the `'use cache'` directive and `cacheTag` for entitlements. When a Stripe webhook updates a subscription, we call `revalidateTag('entitlements:' + userId)` to ensure the UI reflects the new state without a full page reload.
+`resolveViewerPlan` checks the stored subscription status and paid-through date. If the base plan is not Pro, it checks any unexpired manual grant. A browser redirect after checkout cannot grant access by itself.
 
 ### Manual Pro grants (`manual_grants` / `lib/entitlementsServer.ts`)
 
@@ -60,9 +60,10 @@ Mistake reason data drives three systems: SRS quality mapping (affects review in
 
 ## 3. Subscription Management (`lib/stripe/`)
 
-- **Checkout**: We use Stripe Adaptive Pricing to automatically localize $4.9 USD to the appropriate JPY/KRW equivalent based on the user's IP.
+- Checkout uses a server-selected monthly or annual price. A reservation in `stripe_checkout_attempts` prevents duplicate checkouts across tabs. See the [database schema](DATABASE_SCHEMA.md) for the one-row-per-account constraint.
+- `STRIPE_TRIAL_DAYS` defaults to 3. Set it to 0 to disable trials. A returning account with an existing subscription row gets no additional trial, even after cancellation.
 - **Webhook Idempotency**: Every Stripe event is logged in the `stripe_events` table before processing. If an event is re-delivered, the system detects the duplicate and skips processing. Webhook logic is modularized across `stripeEventStore.ts` (claiming), `stripeWebhookAnalytics.ts` (PostHog events), `stripeWebhookEmail.ts` (transactional emails), and `stripeWebhookHelpers.ts` (shared utilities).
-- **Trial Period**: A 3-day trial is mandatory for all new Pro subscriptions. Users must provide a payment method upfront (`payment_method_collection: 'always'`), which significantly increases the trial-to-paid conversion rate. The trial is granted once per account: an account that already has a `subscriptions` row — it outlives a cancellation — checks out without one, and the pricing page hides the trial line for it. Before 2026-11 every checkout started a new trial, so cancelling inside the trial and subscribing again gave Pro indefinitely.
+- The webhook verifies the current subscription, owner and price. The daily reconciliation job can recover a completed checkout after a missed notification. See the [API reference](API_REFERENCE.md) for responses and retry behavior.
 
 ## 4. Puzzle Collections & Filtering (`lib/puzzle/puzzleCollections.ts`)
 
@@ -95,7 +96,7 @@ This is separate from the prompt-injection guard in `lib/promptGuard.ts`, which 
 
 ## 6. The Learning Loop
 
-The target path is `onboarding → first puzzle → result → coach → review → next recommendation`:
+The result board lets the player try replies, undo moves and compare a line with the solution. The full board determines liberties, captures and immediate ko even in a zoomed view. Practice stays in memory and leaves attempts, review scheduling and coach quota unchanged. Retry opens the exact puzzle. The coach loads only when opened.
 
 | Step                | Feedback for User                                                                   | System Basis                                                                                       |
 | ------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -123,21 +124,24 @@ The core metrics of this loop are first puzzle completion rate, continuation rat
 Coach request security and cost controls are shared by `/api/coach`, `lib/promptGuard.ts`, `lib/coach/*`, `lib/rateLimit.ts`, and observability wrappers:
 
 - **Prompt Injection Defense**: User messages pass through `guardUserMessage()` first. Detection checks include NFKC normalization, Cyrillic/Greek homoglyph folding, zero-width space removal, compact string matching, and keyword density checks. Injected requests are rejected before querying puzzles, quota deduction, or calling models.
-- **Request and Context Budget**: The Coach POST request body is limited to 8 KB; conversation history keeps up to 6 rounds, with a character budget of 6,000 (trimmed to 2,000 per message); upstream model `max_tokens` is fixed at 400 with a 25-second timeout.
+- The coach accepts up to 8 KB and keeps the last six messages within a 6,000-character budget, up to 2,000 characters each. `COACH_MAX_TOKENS` defaults to 2,000 for reasoning and visible output combined. The upstream timeout is 25 seconds.
 - **Quotas and Rate Limiting**: Global IP rate limiting is handled by `createRateLimiter()`, where production without Upstash throws 503 on first limit check. Guests have device daily/monthly caps plus IP daily caps; logged-in users check/increment daily/monthly quotas atomically via Postgres RPCs to avoid concurrent bypass.
-- **Deduction and Rollback**: Quota usage is deducted before streaming model responses to prevent users from terminating connections to evade counts; deductions are rolled back on upstream construction or stream failures. Malformed requests, promptGuard flags, unavailable puzzles, or insufficient quota will not invoke the model.
+- Quota is reserved before streaming. A failure or empty reply releases it only when no visible text has been delivered. A disconnect after partial delivery still counts.
 - **Cost Observability**: Server-side PostHog only logs model name, provider, latency, and token count; it never logs user input, AI replies, SGF sequences, or internal IDs. If the provider does not return usage, it is flagged as `usageAvailable=false`.
 
 ## 8. Funnel & Events
 
 PostHog events are divided into activation, retention, coach, and conversion categories, with the single source of truth defined in `lib/posthog/eventTypes.ts`. Clients send events via `track()`, and servers via `captureServerEvent()`. Tests use mock wrappers to avoid actual network calls.
 
-| Category   | Event                                                                                                               | Low-sensitivity Properties                                                                      |
-| ---------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Activation | `onboarding_started`, `first_move_played`, `first_puzzle_completed`, `result_viewed`, `next_recommendation_clicked` | `locale`, `source`, `level`, `tag`, `difficulty`, `contentTier`, `result`, `recommendationType` |
-| Retention  | `review_page_viewed`, `review_item_opened`, `stats_page_viewed`, `review_recommendation_viewed`                     | `locale`, `source`, `plan`, `tag`, `difficulty`, `result`, `recommendationType`                 |
-| Coach      | `coach_opened`, `coach_prompt_clicked`, `coach_response_completed`, `coach_error_shown`, `coach_quota_state_seen`   | `locale`, `source`, `contentTier`, `result`, `promptKey`                                        |
-| Conversion | `pricing_viewed`, `checkout_click`, `upsell_viewed`, `upsell_cta_clicked`                                           | `locale`, `source`, `plan`, `interval`                                                          |
+| Category   | Event                                                                                                               | Low-sensitivity Properties                                                                               |
+| ---------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Activation | `onboarding_started`, `first_move_played`, `first_puzzle_completed`, `result_viewed`, `next_recommendation_clicked` | `locale`, `source`, `level`, `tag`, `difficulty`, `contentTier`, `result`, `recommendationType`          |
+| Practice   | `puzzle_started`, `puzzle_move_selected`, `puzzle_solved`, `solution_viewed`, `puzzle_study`                        | `locale`, `source`, `tag`, `difficulty`, `contentTier`, `entryChannel`, `durationMs`, `result`, `action` |
+| Retention  | `review_page_viewed`, `review_item_opened`, `stats_page_viewed`, `review_recommendation_viewed`                     | `locale`, `source`, `plan`, `tag`, `difficulty`, `result`, `recommendationType`                          |
+| Coach      | `coach_opened`, `coach_prompt_clicked`, `coach_response_completed`, `coach_error_shown`, `coach_quota_state_seen`   | `locale`, `source`, `contentTier`, `result`, `promptKey`                                                 |
+| Conversion | `pricing_viewed`, `checkout_click`, `upsell_viewed`, `upsell_cta_clicked`                                           | `locale`, `source`, `plan`, `interval`                                                                   |
+
+Use `entryChannel` on the first three events to compare explicit links such as `?via=youtube`, `?via=x` and `?via=reddit`. Only the first legal selection counts per puzzle view. Each study action counts once per result view. Opening the coach now requires an explicit click, so earlier `coach_opened` totals are not directly comparable.
 
 Privacy Boundaries: Event properties never send raw SGF files, free-text user inputs, AI replies, email addresses, user IDs, Stripe customer/subscription IDs, device IDs, or reveal tokens. The server-side PostHog `distinctId` uses a SHA-256 derivation to prevent exposing database or payment system IDs. `captureServerEvent()` checks for sensitive keys and values before sending, blocking the event and logging a low-sensitivity warning if triggered.
 

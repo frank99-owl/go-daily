@@ -197,19 +197,36 @@ Stripe を経由せずにメールアドレス単位で Pro を付与する管�
 
 ---
 
+### 10. `stripe_checkout_attempts`
+
+複数のタブやサーバー間で決済の重複を防ぐため、アカウントごとに 1 行を確保します。同じ価格の未完了セッションは再利用し、価格変更時は先に古いセッションを閉じます。完了の確認後または期限切れ後に削除できます。決済 URL は保存しません。
+
+| 列           | 型            | 用途                                                                |
+| ------------ | ------------- | ------------------------------------------------------------------- |
+| `user_id`    | `uuid`        | `auth.users(id)` を参照する主キー。予約中はアカウントの削除を制限。 |
+| `attempt_id` | `uuid`        | 自動生成した UUID。予約の識別と Stripe の冪等キー生成に使用。       |
+| `price_id`   | `text`        | サーバーが選択した定期料金。                                        |
+| `session_id` | `text`        | 一意のセッション ID。初期値は null。                                |
+| `created_at` | `timestamptz` | 作成日時。既定値は `now()`。                                        |
+
+RLS は有効です。アプリからは `service_role` だけがアクセスできます。`0012_stripe_checkout_attempts.sql` で `public`、`anon`、`authenticated` の権限を取り消します。
+
+---
+
 ## RLS 一覧
 
-| テーブル            | ポリシー                     | アクセス                                    |
-| ------------------- | ---------------------------- | ------------------------------------------- |
-| `profiles`          | `own profile`                | 完全な CRUD（自身の行のみ）                 |
-| `attempts`          | `own attempts select/insert` | SELECT + INSERT（自身の行のみ、追記専用）   |
-| `coach_usage`       | `own usage select`           | SELECT のみ（書き込みは service_role 経由） |
-| `subscriptions`     | `own subs select`            | SELECT のみ（書き込みは service_role 経由） |
-| `srs_cards`         | `own srs`                    | 完全な CRUD（自身の行のみ）                 |
-| `stripe_events`     | `no public stripe events`    | 外部アクセス不可（service_role のみ）       |
-| `user_devices`      | `own devices select`         | SELECT のみ（書き込みは service_role 経由） |
-| `guest_coach_usage` | （なし）                     | クライアントからは不可（service_role のみ） |
-| `manual_grants`     | （なし）                     | クライアントからは不可（service_role のみ） |
+| テーブル                   | ポリシー                     | アクセス                                    |
+| -------------------------- | ---------------------------- | ------------------------------------------- |
+| `profiles`                 | `own profile`                | 完全な CRUD（自身の行のみ）                 |
+| `attempts`                 | `own attempts select/insert` | SELECT + INSERT（自身の行のみ、追記専用）   |
+| `coach_usage`              | `own usage select`           | SELECT のみ（書き込みは service_role 経由） |
+| `subscriptions`            | `own subs select`            | SELECT のみ（書き込みは service_role 経由） |
+| `srs_cards`                | `own srs`                    | 完全な CRUD（自身の行のみ）                 |
+| `stripe_events`            | `no public stripe events`    | 外部アクセス不可（service_role のみ）       |
+| `user_devices`             | `own devices select`         | SELECT のみ（書き込みは service_role 経由） |
+| `guest_coach_usage`        | （なし）                     | クライアントからは不可（service_role のみ） |
+| `manual_grants`            | （なし）                     | クライアントからは不可（service_role のみ） |
+| `stripe_checkout_attempts` | （なし）                     | クライアントからは不可（service_role のみ） |
 
 ---
 

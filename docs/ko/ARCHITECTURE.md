@@ -90,11 +90,11 @@ Zod 기반 중앙 집중식 환경 변수 검증기. 각 도메인(Coach, Stripe
 
 ## 3. 데이터 흐름: 연습 기록의 생명주기
 
-1.  **이벤트**: 사용자가 바둑판(`GoBoard.tsx`)에서 수를 두고 문제를 해결합니다.
-2.  **로컬 쓰기**: `saveAttempt`가 LocalStorage에 즉시 기록하여 빠른 피드백을 제공합니다.
-3.  **큐 추가**: 로그인 상태인 경우 연습 기록이 IndexedDB 큐에 추가됩니다.
-4.  **동기화**: `syncStorage`가 Supabase의 `attempts` 테이블에 일괄 삽입(Batch Insert)을 시도합니다.
-5.  **권한 갱신**: 동기화 성공 후 사용자의 연승 기록(Streak) 및 SRS 일정 재계산이 트리거됩니다.
+1. `PuzzleBoard`에서 선택한 수는 확정할 때 `/api/puzzle/attempt`로 보냅니다. 바둑판과 판정, 코치는 `lib/board/position.ts`의 `checkMove`를 함께 씁니다.
+2. 서버는 유효한 수를 채점하고 문제 ID와 좌표가 담긴 서명 토큰을 발급합니다. 유효 시간은 10분입니다. `/api/puzzle/reveal`은 서명을 확인하고 정답을 반환합니다. 검토된 오답과 일치하면 첫 응수도 제공할 수 있습니다.
+3. 풀이 기록을 기기에 저장합니다. 저장이 차단되면 게스트는 새로고침 전까지 메모리에 남은 기록으로 복기할 수 있습니다. 백업에서 임시 토큰을 제외합니다.
+4. 로그인하면 `syncStorage`가 토큰을 제외한 기록을 IndexedDB에 넣고 Supabase와 동기화합니다. 중복 제거 키는 `puzzleId-solvedAtMs`를 유지합니다.
+5. `ResultBoard`의 연습과 정답 재생은 메모리 안에서 처리합니다. 무르기와 비교는 성적이나 복습 일정을 바꾸지 않습니다. 코치는 열 때만 불러옵니다.
 
 ## 4. 법적 준수 도메인 (Legal & Compliance)
 
@@ -108,7 +108,7 @@ Zod 기반 중앙 집중식 환경 변수 검증기. 각 도메인(Coach, Stripe
 
 ## 5. 보안 및 인프라
 
-- **행 수준 보안 (RLS)**: 모든 Postgres 테이블에서 `auth.uid() = user_id` 정책을 강제하여 데이터베이스 계층에서의 데이터 유출을 원천 차단합니다.
+- RLS로 본인 데이터에만 접근하도록 제한합니다. 클라이언트는 `stripe_checkout_attempts`, `stripe_events`, `guest_coach_usage` 등 내부 테이블에 접근할 수 없습니다. 열 검사와 별도로 권한 및 정책을 검증합니다.
 - **PII 마스킹**: AI 코치와의 대화는 분석 도구로 전송되지 않습니다. PostHog에는 허용 목록에 있는 속성을 가진 명시적 이벤트만 전송되며, 클라이언트 오류 보고는 `/api/report-error`가 로그에 기록하기 전에 `lib/redact.ts`로 비식별화됩니다.
 - **Unicode 정규화**: 프롬프트 가드 검사는 패턴 매칭 전에 NFKC 정규화와 일반적인 Cyrillic/Greek 동형 문자 접기를 적용합니다.
 - **라우트 계층 인증**: `proxy.ts`는 Supabase 세션 쿠키를 갱신하고 로케일이 붙은 **페이지**(예: `/account`, `/login`)를 보호합니다. `/api/*`는 프록시 matcher 밖이므로 Stripe·코치·관리·퍼즐 라우트가 세션·서명 등을 각자 검증합니다.

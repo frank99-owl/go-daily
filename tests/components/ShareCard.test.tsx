@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { computeCrop, ShareCard } from "@/components/ShareCard";
+import { ShareCard } from "@/components/ShareCard";
+import { computeCrop } from "@/lib/board/board";
 import { LocaleProvider } from "@/lib/i18n/i18n";
 import type { PublicPuzzle } from "@/types";
 
@@ -110,6 +111,26 @@ describe("ShareCard", () => {
     );
   });
 
+  it("omits a verdict from both the saved diagram and the share message without a recorded move", async () => {
+    const share = vi.fn(async () => {});
+    defineNavigatorShare({ canShare: () => true, share });
+    render(
+      <LocaleProvider initialLocale="en">
+        <ShareCard puzzle={puzzle} correct={null} />
+      </LocaleProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Share" }));
+    await waitFor(() =>
+      expect(share).toHaveBeenCalledWith(expect.objectContaining({ text: "Black to live" })),
+    );
+    const labels = vi
+      .mocked(document.createElement("canvas").getContext("2d")!.fillText)
+      .mock.calls.map(([text]) => text);
+    expect(labels).toContain("Black to live");
+    expect(labels).not.toContain("Not quite");
+    expect(labels).not.toContain("Correct!");
+  });
+
   it("copies the public puzzle URL with no result or session data", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
@@ -150,7 +171,7 @@ describe("ShareCard", () => {
   });
 
   it("keeps the outermost intersections inside square crops", () => {
-    expect(computeCrop(19, [{ x: 19, y: 19, color: "white" }])).toEqual({
+    expect(computeCrop(19, [{ x: 19, y: 19 }])).toEqual({
       xMin: 17,
       xMax: 19,
       yMin: 17,
@@ -158,8 +179,8 @@ describe("ShareCard", () => {
     });
     expect(
       computeCrop(19, [
-        { x: 1, y: 1, color: "black" },
-        { x: 5, y: 3, color: "white" },
+        { x: 1, y: 1 },
+        { x: 5, y: 3 },
       ]),
     ).toEqual({ xMin: 1, xMax: 7, yMin: 1, yMax: 7 });
   });

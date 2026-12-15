@@ -90,11 +90,11 @@ The system operates on a three-state synchronization model:
 
 ## 3. Data Flow: The Attempt Lifecycle
 
-1.  **Event**: User solves a puzzle on the board (`GoBoard.tsx`).
-2.  **Local Write**: `saveAttempt` writes to `localStorage` for instant feedback.
-3.  **Enqueue**: If logged in, the attempt is pushed to the IndexedDB queue.
-4.  **Sync**: `syncStorage` attempts to batch-insert into the Supabase `attempts` table.
-5.  **Entitlement Update**: Successful attempts trigger a re-calculation of the user's streak and SRS schedule.
+1. Choose a point on `PuzzleBoard`. Only confirmation sends a request to `/api/puzzle/attempt`. The board, judge and coach use `checkMove` from `lib/board/position.ts`.
+2. The server grades a legal move and signs its puzzle ID and coordinates for ten minutes. `/api/puzzle/reveal` verifies the signature before returning a solution. For an approved matching mistake it may include one reply.
+3. Save the attempt locally. If the browser denies storage, the guest can review it in memory until reload. Backups omit the temporary signature.
+4. For signed-in users, `syncStorage` queues records in IndexedDB and syncs to Supabase without the signature. The deduplication key stays `puzzleId-solvedAtMs`.
+5. `ResultBoard` keeps practice moves and solution playback in memory. Undo and comparison leave the recorded answer and review schedule unchanged. The coach loads on request.
 
 ## 4. Legal & Compliance Domain
 
@@ -108,7 +108,7 @@ Legal requirements are treated as **Content Assets** rather than hardcoded logic
 
 ## 5. Security & Infrastructure
 
-- **RLS (Row Level Security)**: Every Postgres table has a mandatory `auth.uid() = user_id` policy. Even if an API is exposed, the database layer ensures no data leakage.
+- RLS scopes account data to its owner. Internal tables including `stripe_checkout_attempts`, `stripe_events` and `guest_coach_usage` have no client access. Verify grants and policies separately from column checks.
 - **PII Masking**: AI coach dialogues never go to analytics. PostHog receives only explicit events with allowlisted properties, and client error reports are redacted by `lib/redact.ts` before `/api/report-error` logs them.
 - **Unicode Normalization**: Prompt-guard checks apply NFKC normalization plus common Cyrillic/Greek confusable folding before pattern matching.
 - **Route-level auth**: `proxy.ts` refreshes Supabase session cookies and guards locale-prefixed **pages** (e.g. `/account`, `/login`). `/api/*` is outside the proxy matcher; Stripe, coach, admin, and puzzle routes enforce sessions, tokens, or signatures themselves.

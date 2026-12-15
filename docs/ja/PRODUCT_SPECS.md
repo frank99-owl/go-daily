@@ -21,9 +21,9 @@ go-daily では、分散したブール値チェックではなく、集中管�
 
 Stripe のステータスが `past_due` のサブスクリプションは、無期限に Pro が維持されるわけではありません。`lib/entitlements.ts` は、`current_period_end + 7 日間` の猶予期間内に限り `past_due` を Pro として扱います。`past_due` のサブスクリプションについて webhook がこの列に保存するのは「最後に支払い済みの時点」、つまり未払いの更新のために Stripe がすでに開始した期間の開始時刻なので、猶予は更新の支払い失敗から 7 日間です（2026-11 以前はその期間の終了時刻を保存していたため、猶予が未払い期間全体 + 7 日になっていました）。期間終了データが欠落しているか、またはこの期間を過ぎた場合は、有効な `manual_grants` が適用されない限り Free にフォールバックします。`/admin` の Operations Snapshot には、追跡用の猶予期間内および期限切れの `past_due` 数が表示されます。
 
-### キャッシュ戦略 (Next.js 16)
+### 利用権限の判定
 
-`'use cache'` ディレクティブと `cacheTag` を活用しています。Stripe の Webhook がサブスクリプションを更新すると、`revalidateTag('entitlements:' + userId)` を呼び出し、UI に即座に最新の状態を反映させます。
+`resolveViewerPlan` は契約状態と支払い済み期間からプランを判定します。Pro でなければ、有効な手動付与も確認します。決済画面から戻っただけでは利用権限は変わりません。
 
 ### 手動 Pro 付与（`manual_grants` / `lib/entitlementsServer.ts`）
 
@@ -60,9 +60,10 @@ Stripe を経由せずメールで Pro を付与する場合は `manual_grants` 
 
 ## 3. サブスクリプション管理 (`lib/stripe/`)
 
-- **チェックアウト**： Stripe Adaptive Pricing を使用し、ユーザーの IP に基づいて $4.9 USD を適切な日本円（JPY）などのローカル通貨に自動変換します。
+- 月額または年額の料金をサーバーで選びます。`stripe_checkout_attempts` にアカウントごとに 1 行を確保し、複数タブでの重複決済を防ぎます。[データベース定義](DATABASE_SCHEMA.md)に制約を記載しています。
+- `STRIPE_TRIAL_DAYS` の既定値は 3 日です。0 で無効になります。契約履歴があるアカウントには解約後も再度の体験期間を付けません。
 - **Webhook の冪等性**： すべての Stripe イベントは、処理前に `stripe_events` テーブルに記録されます。イベントが再配信された場合、システムは重複を検知して処理をスキップします。
-- **トライアル期間**： すべての Pro サブスクリプションで 3 日間のトライアルを必須としています。支払い方法の事前登録 (`payment_method_collection: 'always'`) を求めることで、トライアルから本契約への転換率を高めています。トライアルは 1 アカウントにつき 1 回です。すでに `subscriptions` の行があるアカウント（解約後も行は残ります）はトライアルなしで決済され、料金ページもトライアルの表示を出しません。2026-11 以前は決済のたびに新しいトライアルが始まっていたため、トライアル中に解約して再登録すれば Pro を無期限に使えました。
+- Webhook は最新の契約、所有者、料金を確認します。通知を受け取れなかった決済は毎日の照合処理で反映できます。応答と再試行については [API リファレンス](API_REFERENCE.md) を参照してください。
 
 ## 4. パズルコレクションとフィルタ (`lib/puzzle/puzzleCollections.ts`)
 
@@ -95,7 +96,7 @@ Stripe を経由せずメールで Pro を付与する場合は `manual_grants` 
 
 ## 6. 学習ループ (The Learning Loop)
 
-ターゲットとなるユーザー導線は `onboarding → first puzzle → result → coach → review → next recommendation` です：
+結果画面で応手を試し、手を戻し、正解と見比べられます。拡大時も呼吸点、取り、コウは全盤で判定します。試した手は画面内にとどまり、成績、復習予定、コーチの利用回数に影響しません。再挑戦は同じ問題を開きます。コーチは選択したときに読み込みます。
 
 | ステップ            | ユーザーに提示するフィードバック                                   | システムの判断根拠                                                |
 | ------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------- |
@@ -123,21 +124,24 @@ Stripe を経由せずメールで Pro を付与する場合は `manual_grants` 
 コーチングリクエストの安全およびコスト制御は、`/api/coach`、`lib/promptGuard.ts`、`lib/coach/*`、`lib/rateLimit.ts`、および監視ラッパーが共同で処理します：
 
 - **プロンプト注入防御**: ユーザーのメッセージはまず `guardUserMessage()` を通過します。検出処理には、NFKC 正規化、Cyrillic/Greek 同形文字の折りたたみ、ゼロ幅スペースの削除、コンパクト文字列マッチング、キーワード密度チェックが含まれます。注入リクエストは、問題のクエリ、クォータの減算、モデルの呼び出しの前に拒否されます。
-- **リクエストおよびコンテキストバジェット**: コーチの POST リクエストボディは最大 8 KB に制限されます。対話履歴は最大 6 往復保持され、総文字数バジェットは 6,000 文字（メッセージあたり 2,000 文字に切り詰め）、アップストリームモデルの `max_tokens` は 400 に固定され、25 秒のタイムアウトが適用されます。
+- リクエストの上限は 8 KB です。履歴は直近 6 件、各 2,000 文字、合計 6,000 文字以内です。`COACH_MAX_TOKENS` の既定値 2,000 は推論と表示用の回答の合計です。タイムアウトは 25 秒です。
 - **クォータとレート制限**: グローバルな IP レート制限は `createRateLimiter()` が担当し、本番環境で Upstash がない場合は最初の制限チェックで 503 をスローします。ゲストユーザーにはデバイスごとの日次/月次制限および IP 日次制限が適用されます。ログインユーザーは、並行呼び出しによる回避を防ぐため、Postgres RPC を介して日次/月次クォータを原子的に確認・インクリメントします。
-- **クォータ減算とロールバック**: クォータ利用数は、ユーザーが接続を切断してカウントを回避するのを防ぐため、モデルレスポンスのストリーミング前に減算されます。アップストリームでのエラーやストリームの失敗時にはロールバックされます。不正なリクエスト、プロンプトガードの検出、非対応の問題、またはクォータ不足の場合はモデルを呼び出しません。
+- 配信開始前に利用回数を確保します。失敗または空の回答で、表示可能な文字を一度も届けていない場合のみ回数を戻します。一部を配信した後の切断は 1 回と数えます。
 - **コストの観測可能性**: サーバーサイドの PostHog には、モデル名、プロバイダー、所要時間、トークン数のみが記録され、ユーザーの入力、AI の返答、SGF 棋譜、または内部 ID は記録されません。プロバイダーから使用量が返されない場合は `usageAvailable=false` として記録されます。
 
 ## 8. ファネルとイベント (Funnel & Events)
 
 PostHog イベントは、アクティベーション、リテンション、コーチ、コンバージョンの 4 つのカテゴリに分類され、信頼できる唯一の情報源は `lib/posthog/eventTypes.ts` に定義されています。クライアント側は `track()`、サーバー側は `captureServerEvent()` を使用して送信します。テスト環境ではモックラッパーを使用し、実際のネットワーク送信を回避します。
 
-| 分類       | イベント                                                                                                            | 低感度属性の境界                                                                                |
-| ---------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Activation | `onboarding_started`, `first_move_played`, `first_puzzle_completed`, `result_viewed`, `next_recommendation_clicked` | `locale`, `source`, `level`, `tag`, `difficulty`, `contentTier`, `result`, `recommendationType` |
-| Retention  | `review_page_viewed`, `review_item_opened`, `stats_page_viewed`, `review_recommendation_viewed`                     | `locale`, `source`, `plan`, `tag`, `difficulty`, `result`, `recommendationType`                 |
-| Coach      | `coach_opened`, `coach_prompt_clicked`, `coach_response_completed`, `coach_error_shown`, `coach_quota_state_seen`   | `locale`, `source`, `contentTier`, `result`, `promptKey`                                        |
-| Conversion | `pricing_viewed`, `checkout_click`, `upsell_viewed`, `upsell_cta_clicked`                                           | `locale`, `source`, `plan`, `interval`                                                          |
+| 分類       | イベント                                                                                                            | 低感度属性の境界                                                                                         |
+| ---------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Activation | `onboarding_started`, `first_move_played`, `first_puzzle_completed`, `result_viewed`, `next_recommendation_clicked` | `locale`, `source`, `level`, `tag`, `difficulty`, `contentTier`, `result`, `recommendationType`          |
+| Practice   | `puzzle_started`, `puzzle_move_selected`, `puzzle_solved`, `solution_viewed`, `puzzle_study`                        | `locale`, `source`, `tag`, `difficulty`, `contentTier`, `entryChannel`, `durationMs`, `result`, `action` |
+| Retention  | `review_page_viewed`, `review_item_opened`, `stats_page_viewed`, `review_recommendation_viewed`                     | `locale`, `source`, `plan`, `tag`, `difficulty`, `result`, `recommendationType`                          |
+| Coach      | `coach_opened`, `coach_prompt_clicked`, `coach_response_completed`, `coach_error_shown`, `coach_quota_state_seen`   | `locale`, `source`, `contentTier`, `result`, `promptKey`                                                 |
+| Conversion | `pricing_viewed`, `checkout_click`, `upsell_viewed`, `upsell_cta_clicked`                                           | `locale`, `source`, `plan`, `interval`                                                                   |
+
+最初の三つの練習イベントの `entryChannel` で `?via=youtube`、`?via=x`、`?via=reddit` を比較できます。問題ごとに最初の合法な選択だけを記録し、結果画面では各操作を一度だけ記録します。`coach_opened` は手動で開いたときに記録するため、旧版の自動表示とは集計条件が異なります。
 
 プライバシー境界: イベント属性には、生 SGF 棋譜、ユーザーが自由入力したテキスト、AI との対話内容、メールアドレス、ユーザー ID、Stripe 顧客/購読 ID、デバイス ID、またはリビールトークンを送信しません。サーバーサイド PostHog の `distinctId` は SHA-256 派生値を使用し、データベースや決済システムの ID の露出を防ぎます。`captureServerEvent()` は送信前に機密性の高いキーや値を検証し、検出時にはイベントをブロックして低感度の警告のみを記録します。
 

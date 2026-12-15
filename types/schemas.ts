@@ -26,6 +26,13 @@ export const StoneSchema = CoordSchema.extend({
   color: ColorSchema,
 });
 
+export const PuzzleRevealSchema = z.object({
+  correct: z.array(CoordSchema).min(1),
+  solutionNote: LocalizedTextSchema,
+  solutionSequence: z.array(StoneSchema).optional(),
+  reply: z.object({ from: CoordSchema, move: StoneSchema }).optional(),
+});
+
 export const CoachMessageSchema = z.object({
   role: z.enum(["user", "assistant"]),
   // Structural outer bound only. The 8KB request body cap and the prompt

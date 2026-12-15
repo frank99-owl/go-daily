@@ -15,6 +15,9 @@ import type { Color, Coord, Stone } from "@/types";
 
 type Props = {
   size: 9 | 13 | 19;
+  view?: BoardWindow;
+  lastMove?: Coord | null;
+  label?: string;
   stones: Stone[];
   toPlay: Color;
   userMove?: Coord | null;
@@ -111,7 +114,14 @@ function findInitialKeyboardCursor(
   stones: Stone[],
   preferred?: Coord | null,
 ): Coord | null {
-  if (preferred && isInBounds(preferred, size)) {
+  if (
+    preferred &&
+    isInBounds(preferred, size) &&
+    preferred.x >= win.xMin &&
+    preferred.x <= win.xMax &&
+    preferred.y >= win.yMin &&
+    preferred.y <= win.yMax
+  ) {
     return preferred;
   }
 
@@ -138,6 +148,9 @@ function findInitialKeyboardCursor(
 // where (1, 1) is the top-left intersection and (size, size) is bottom-right.
 export function GoBoard({
   size,
+  view,
+  lastMove,
+  label,
   stones,
   toPlay,
   userMove,
@@ -179,8 +192,7 @@ export function GoBoard({
     return () => ro.disconnect();
   }, [maxPx]);
 
-  // Always render the full board.
-  const win: BoardWindow = useMemo(() => fullWindow(size), [size]);
+  const win = useMemo(() => view ?? fullWindow(size), [size, view]);
 
   const inWindow = useCallback(
     (c: Coord) => c.x >= win.xMin && c.x <= win.xMax && c.y >= win.yMin && c.y <= win.yMax,
@@ -199,7 +211,10 @@ export function GoBoard({
 
   useEffect(() => {
     if (!keyboardEnabled || !focusOnMount) return;
-    wrapRef.current?.focus();
+    // On phones the initial programmatic focus draws a keyboard ring even
+    // before the player has touched the board. Taps still focus it below.
+    if (window.matchMedia?.("(hover: none) and (pointer: coarse)").matches) return;
+    wrapRef.current?.focus({ preventScroll: true });
   }, [keyboardEnabled, focusOnMount]);
 
   // ---- Offscreen static layer (grid, stars, stones, userMove, moveNumbers, highlight) ----
@@ -229,17 +244,18 @@ export function GoBoard({
     const py_ = (j: number) => pad + (j - win.yMin) * step;
     const stoneR = step * 0.46;
 
-    // Grid lines.
+    // Only a real edge ends on an intersection. Lines on clipped sides
+    // continue off the diagram so the crop cannot suggest false liberties.
     sctx.strokeStyle = isDark ? "rgba(0, 242, 255, 0.28)" : "#6b4a1e";
     sctx.lineWidth = Math.max(1, px / 520);
     sctx.beginPath();
     for (let i = win.xMin; i <= win.xMax; i++) {
-      sctx.moveTo(px_(i), py_(win.yMin));
-      sctx.lineTo(px_(i), py_(win.yMax));
+      sctx.moveTo(px_(i), win.yMin === 1 ? py_(win.yMin) : 0);
+      sctx.lineTo(px_(i), win.yMax === size ? py_(win.yMax) : px);
     }
     for (let j = win.yMin; j <= win.yMax; j++) {
-      sctx.moveTo(px_(win.xMin), py_(j));
-      sctx.lineTo(px_(win.xMax), py_(j));
+      sctx.moveTo(win.xMin === 1 ? px_(win.xMin) : 0, py_(j));
+      sctx.lineTo(win.xMax === size ? px_(win.xMax) : px, py_(j));
     }
     sctx.stroke();
 
@@ -278,9 +294,8 @@ export function GoBoard({
       }
     }
 
-    // Mark the last extra stone.
-    if (extraStones?.length) {
-      const last = extraStones[extraStones.length - 1];
+    const last = lastMove ?? extraStones?.at(-1);
+    if (last) {
       if (inWindow(last)) {
         sctx.save();
         sctx.strokeStyle = accent === "var(--color-accent)" ? "#00f2ff" : accent;
@@ -317,6 +332,7 @@ export function GoBoard({
     stones,
     toPlay,
     userMove,
+    lastMove,
     highlight,
     extraStones,
     moveNumbers,
@@ -437,7 +453,7 @@ export function GoBoard({
   );
 
   const handleMove: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
-    if (disabled) return;
+    if (disabled || e.pointerType === "touch") return;
     const c = pickCoord(e.clientX, e.clientY);
     if (!c) {
       setHover(null);
@@ -454,6 +470,8 @@ export function GoBoard({
     if (!c) return;
     if (isOccupied(stones, c)) return;
     if (userMove && coordEquals(userMove, c)) return;
+    setKeyboardCursor(c);
+    setKeyboardCursorVisible(false);
     onPlay(c);
   };
 
@@ -461,13 +479,16 @@ export function GoBoard({
   const TAP_SLOP_PX = 12;
 
   const handlePointerDown: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
-    // Touch placement waits for pointer-up: with touch-action pan-y below md,
+    if (disabled || !onPlay || e.button > 0) return;
+    // Touch placement waits for pointer-up: with touch-action pan-y,
     // a vertical scroll that starts on the board must never drop a stone.
     if (e.pointerType === "touch") {
-      touchTapRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      touchTapRef.current = touchTapRef.current
+        ? null
+        : { id: e.pointerId, x: e.clientX, y: e.clientY };
       return;
     }
-    wrapRef.current?.focus();
+    wrapRef.current?.focus({ preventScroll: true });
     placeAt(e.clientX, e.clientY);
   };
 
@@ -476,7 +497,7 @@ export function GoBoard({
     touchTapRef.current = null;
     if (!start || start.id !== e.pointerId) return;
     if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > TAP_SLOP_PX) return;
-    wrapRef.current?.focus();
+    wrapRef.current?.focus({ preventScroll: true });
     placeAt(e.clientX, e.clientY);
   };
 
@@ -486,7 +507,7 @@ export function GoBoard({
   };
 
   const handleKeyDown: React.KeyboardEventHandler<HTMLDivElement> = (event) => {
-    if (!keyboardEnabled || disabled) return;
+    if (!keyboardEnabled || disabled || event.metaKey || event.ctrlKey || event.altKey) return;
 
     switch (event.key) {
       case "ArrowUp":
@@ -539,11 +560,12 @@ export function GoBoard({
   return (
     <div
       ref={wrapRef}
-      className="flex justify-center rounded-lg focus:outline-none"
+      className="flex justify-center rounded-lg focus:outline-none focus-visible:ring-1 focus-visible:ring-ink/30 focus-visible:ring-offset-4 focus-visible:ring-offset-paper"
       style={{ width: maxPx, maxWidth: "100%" }}
       tabIndex={keyboardEnabled ? 0 : -1}
       onKeyDown={handleKeyDown}
-      aria-label={`Go board, ${size} by ${size}`}
+      role={keyboardEnabled ? "group" : undefined}
+      aria-label={label ?? `Go board, ${size} by ${size}`}
     >
       <canvas
         ref={canvasRef}
@@ -552,9 +574,9 @@ export function GoBoard({
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
-        className="rounded-md shadow-sm touch-pan-y md:touch-none select-none cursor-none"
+        className="rounded-md shadow-sm touch-pan-y touch-pinch-zoom select-none cursor-none"
         aria-hidden={keyboardEnabled || undefined}
-        aria-label={`Go board, ${size} by ${size}`}
+        aria-label={label ?? `Go board, ${size} by ${size}`}
         role="img"
       />
     </div>

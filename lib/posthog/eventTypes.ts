@@ -27,7 +27,12 @@ export const ANALYTICS_EVENT_NAMES = [
   "onboarding_started",
   "first_move_played",
   "first_puzzle_completed",
+  "puzzle_started",
+  "puzzle_move_selected",
+  "puzzle_solved",
   "result_viewed",
+  "solution_viewed",
+  "puzzle_study",
   "next_recommendation_clicked",
   "review_page_viewed",
   "review_item_opened",
@@ -69,6 +74,13 @@ export type EventMap = {
   };
   result_signup_prompt_view: { locale: Locale; source: "result" | "onboarding_result" };
   review_saved_prompt_clicked: { locale: Locale; source: "result" | "onboarding_result" };
+  puzzle_move_selected: EventMap["puzzle_started"];
+  puzzle_study: PuzzleContextProps & {
+    locale: Locale;
+    source: "result" | "onboarding_result";
+    action: "explore" | "play_reply" | "reference" | "retry";
+    result: AnalyticsResult;
+  };
   puzzle_started: {
     entryChannel?: PuzzleEntryChannel;
     locale: Locale;

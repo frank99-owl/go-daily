@@ -132,6 +132,35 @@ describe("GoBoard", () => {
     expect(onPlay).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps absolute coordinates for pointer and keyboard moves in the opposite corner", () => {
+    const onPlay = vi.fn();
+    const { container } = render(
+      <GoBoard
+        size={19}
+        view={{ xMin: 13, xMax: 19, yMin: 13, yMax: 19 }}
+        stones={[]}
+        toPlay="black"
+        onPlay={onPlay}
+        keyboardEnabled
+      />,
+    );
+    const board = screen.getByRole("group");
+    const canvas = container.querySelector("canvas")!;
+    canvas.getBoundingClientRect = () =>
+      ({ left: 12, top: 20, width: 350, height: 350 }) as DOMRect;
+    fireEvent.pointerDown(canvas, { clientX: 187, clientY: 195, button: 2 });
+    expect(onPlay).not.toHaveBeenCalled();
+    fireEvent.pointerDown(canvas, { clientX: 187, clientY: 195, button: 0 });
+    expect(onPlay).toHaveBeenCalledWith({ x: 16, y: 16 });
+    fireEvent.keyDown(board, { key: "ArrowRight", ctrlKey: true });
+    fireEvent.keyDown(board, { key: "ArrowUp" });
+    fireEvent.keyDown(board, { key: "Enter" });
+    expect(onPlay).toHaveBeenLastCalledWith({ x: 16, y: 15 });
+    for (let i = 0; i < 6; i++) fireEvent.keyDown(board, { key: "ArrowLeft" });
+    fireEvent.keyDown(board, { key: "Enter" });
+    expect(onPlay).toHaveBeenLastCalledWith({ x: 13, y: 15 });
+  });
+
   it("keeps cropped edge stones inside the canvas", () => {
     const { pad, step } = computeBoardGeometry(520, 7);
     const stoneR = step * 0.46;

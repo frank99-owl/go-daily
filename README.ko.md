@@ -11,7 +11,7 @@
 ![Supabase](https://img.shields.io/badge/Supabase-auth%2Bdb-3ecf8e?logo=supabase)
 ![Stripe](https://img.shields.io/badge/Stripe-payments-626cd9?logo=stripe)
 
-▶️ **[YouTube에서 제품 데모 시청하기](https://youtu.be/3uuFm-bnrSc)**
+**[영상 속 문제 풀기](https://go-daily.app/ko/puzzles/p-00003?via=github)** · [단편 영상 보기](https://youtu.be/nzwg5MhlTFU) · [이전 제품 데모](https://youtu.be/3uuFm-bnrSc)
 
 ## 개요
 
@@ -23,10 +23,18 @@
 
 | 영역          | 설명                                                             |
 | ------------- | ---------------------------------------------------------------- |
-| **일일 연습** | 큐레이션된 문제, 몰입형 플로우, 키보드 접근 가능한 바둑판        |
+| **일일 연습** | 부분 확대, 흑백 번갈아 두기, 한 수 무르기, 정답과 비교하기       |
 | **AI 코치**   | 스트리밍 Coach API, 쿼터·페르소나, 퍼즐별 적격 여부              |
 | **글로벌**    | 로케일 접두 경로, 퍼즐 코퍼스와 함께 커지는 sitemap, 지역별 가격 |
 | **운영**      | API·DB 문서화, CI(포맷·lint·검증·타입체크·테스트·빌드)           |
+
+## 문제를 푼 뒤 복기하기
+
+영상을 보기 전에 위 문제를 먼저 풀어 보세요. 답을 제출한 뒤 상대의 응수를 두거나 한 수 물러 다른 변화를 살펴볼 수 있습니다. 제출한 답만 풀이 기록과 복습 일정에 반영됩니다. 코치를 지원하는 문제에서는 원할 때 해설을 요청할 수 있습니다.
+
+## 유지보수와 배포
+
+변경 사항은 [변경 기록](CHANGELOG.md), 검증 절차는 [배포 안내서](docs/zh/RELEASE_RUNBOOK.md)를 참고하세요. 푸시, 배포, GitHub 릴리스 작성, 공개 공지는 각각 승인이 필요합니다.
 
 ## 문서
 

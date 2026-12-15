@@ -2,6 +2,7 @@
 
 import { motion, type Variants } from "framer-motion";
 
+import { LocalizedLink } from "@/components/LocalizedLink";
 import { useLocale } from "@/lib/i18n/i18n";
 
 export default function AboutPage() {
@@ -190,6 +191,14 @@ export default function AboutPage() {
               </div>
               <p>{t.about.practiceReflection}</p>
               <p className="italic text-white/80">{t.about.practiceQuestion}</p>
+              <div className="flex flex-wrap gap-x-6">
+                <LocalizedLink href="/puzzles/p-00003" className={sourceClassName}>
+                  {t.about.playPosition}
+                </LocalizedLink>
+                <a href="https://www.youtube.com/watch?v=nzwg5MhlTFU" className={sourceClassName}>
+                  {t.about.watchFilm} · 2:37
+                </a>
+              </div>
             </div>
           </motion.section>
 

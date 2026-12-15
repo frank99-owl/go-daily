@@ -22,9 +22,9 @@ This tree is the **canonical** technical and product reference for go-daily: **e
 
 ## Documentation freshness
 
-`PROJECT_STATUS.md` in each locale provides a maintenance note and preserves the dated 2026-06-11 snapshot. Historical verification results and launch plans retain their original time scope. Use [CHANGELOG](../CHANGELOG.md) for subsequent changes and the current run output for verification results.
+The 2026-12-15 maintenance notes in each `PROJECT_STATUS.md` cover puzzle study, sharing and checkout. The June snapshot remains a historical record. See the [changelog](../CHANGELOG.md) for dated changes and [Operations and QA](en/OPERATIONS_QA.md) for current checks.
 
-中文：各语言的 `PROJECT_STATUS.md` 已补充维护说明，原有内容保留为 2026-06-11 的阶段快照。后续变更查 `CHANGELOG`，当前验证结果以实际运行输出为准。
+四语[项目状态](zh/PROJECT_STATUS.md)于 2026-12-15 更新了复盘、分享和结账说明，保留六月的历史快照。近期变更见[更新记录](../CHANGELOG.md)，验收步骤见[运维文档](zh/OPERATIONS_QA.md)。
 
 ---
 

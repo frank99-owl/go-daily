@@ -1,10 +1,12 @@
 # go-daily Project Status & Roadmap
 
-## Maintenance status (2026-10-13)
+## Maintenance update (2026-12-15)
 
-go-daily is in stable maintenance. See [CHANGELOG](../../CHANGELOG.md) for recent maintenance and [README](../../README.md) for the project entry point.
+The board, judge and coach share the same move checks. Review supports captures, undo and solution playback. Puzzle links show the initial diagram. A guest whose browser blocks storage can study until the page reloads.
 
-The sections below preserve the 2026-06-11 snapshot. Its verification counts, production smoke results, and next steps describe that period. See [OPERATIONS_QA](OPERATIONS_QA.md) for verification procedures and use the output of the current run for results. This documentation review did not reverify production or reactivate the historical launch tasks.
+This update needs no new database migration. Checkout uses migration `0012`. See [operations and QA](OPERATIONS_QA.md) for release checks and the [changelog](../../CHANGELOG.md) for dated changes.
+
+The June 11, 2026 snapshot below preserves the tests and rollout plans from that date.
 
 ---
 

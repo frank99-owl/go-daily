@@ -11,8 +11,20 @@ npm run test:e2e       # headless
 npm run test:e2e:ui    # Playwright's watch UI
 ```
 
-The runner starts `next start` on port 3100 itself. Point the suite at an
-already-running instance (a preview deployment, say) with `E2E_BASE_URL`.
+The runner starts Next on `127.0.0.1:3100` and a local Redis REST fixture on
+the next port. Set `E2E_PORT` to change this pair. The fixture returns an
+allowed request without storing keys or payloads. Next uses an ephemeral
+signing key, so the tests exercise the real judgment and reveal handlers.
+The fixture does not test a hosted limiter. Setting `E2E_BASE_URL` skips
+both local servers.
+
+The mobile study test follows the film's puzzle from a mistake to a capture,
+undo, comparison, retry and review. It also checks one approved reply and
+intercepts coach usage to verify when the panel loads. With local storage
+blocked, a guest can study the position until a reload clears the attempt. Set
+`PUZZLE_SNAPSHOTS=1` to keep phone screenshots of the signed-out flow in
+`test-results/`. The share tests check both social image tags and fetch the
+PNG from the server under test.
 
 ## Credentials: placeholders, not real keys
 
@@ -21,8 +33,7 @@ present. The two layers disagree about missing Supabase env: `proxy.ts`
 short-circuits to anonymous (deliberately, for local bring-up), while the
 page-level `createClient()` throws — so `/today` and `/result` would render
 their error boundary instead of a board. `playwright.config.ts` therefore
-starts the server with placeholder values. A signed-out visitor carries no
-auth cookie, so nothing is ever dialled.
+starts the server with placeholder values and a loopback Supabase URL.
 
 One caveat the placeholders cannot cover: `NEXT_PUBLIC_*` is inlined at
 build time, so a build made while `.env.local` was present has the real

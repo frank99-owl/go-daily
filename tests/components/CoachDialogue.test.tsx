@@ -110,7 +110,7 @@ describe("CoachDialogue", () => {
       </LocaleProvider>,
     );
 
-    expect(screen.getByText(/coach-ready: ask about the main line/)).toBeInTheDocument();
+    expect(screen.getByText(/Ask about the key move/)).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /What is the main line after the correct move/ }),
     ).toBeInTheDocument();
@@ -189,10 +189,8 @@ describe("CoachDialogue", () => {
       </LocaleProvider>,
     );
 
-    expect(
-      screen.getByText(/basic-explained: read the curated explanation only/),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/static explanation/)).toBeInTheDocument();
+    expect(screen.getByText(/Written solution/)).toBeInTheDocument();
+    expect(screen.getByText(/Read the explanation/)).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /What is the main line after the correct move/ }),
     ).not.toBeInTheDocument();
@@ -210,10 +208,8 @@ describe("CoachDialogue", () => {
       </LocaleProvider>,
     );
 
-    expect(
-      screen.getByText(/coach-eligible: content is waiting for reviewed coach lines/),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/content backfill queue/)).toBeInTheDocument();
+    expect(screen.getByText(/Practice and review/)).toBeInTheDocument();
+    expect(screen.getByText(/Try a reply on the board/)).toBeInTheDocument();
     expect(screen.getByText(/What should I focus on in the explanation/)).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /What is the main line after the correct move/ }),

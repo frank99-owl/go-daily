@@ -1,6 +1,8 @@
 import { getPuzzle } from "@/content/puzzles";
 import { apiError, createApiResponse, parseMutationBody } from "@/lib/apiHeaders";
+import { coordEquals } from "@/lib/board/board";
 import { getClientIP } from "@/lib/clientIp";
+import { getCoachAccess } from "@/lib/coach/coachAccess";
 import { verifyRevealToken } from "@/lib/puzzle/revealToken";
 import { checkRateLimit, createRateLimiter } from "@/lib/rateLimit";
 import { PuzzleRevealRequestSchema } from "@/types/schemas";
@@ -21,9 +23,12 @@ export async function POST(request: Request) {
 
   const { puzzleId, revealToken } = parsed.data;
   const ip = getClientIP(request);
-  const limitRes =
-    (await checkRateLimit(rateLimiter, `${ip}:puzzle-reveal`, "[puzzle-reveal]")) ??
-    (await checkRateLimit(rateLimiter, `${ip}:puzzle-reveal:${puzzleId}`, "[puzzle-reveal]"));
+  const bucket = `${ip}:puzzle-reveal`;
+  const limitRes = await checkRateLimit(
+    rateLimiter,
+    [bucket, `${bucket}:${puzzleId}`],
+    "[puzzle-reveal]",
+  );
   if (limitRes) return limitRes;
 
   const tokenResult = verifyRevealToken({ token: revealToken, puzzleId });
@@ -34,9 +39,19 @@ export async function POST(request: Request) {
   const puzzle = await getPuzzle(puzzleId);
   if (!puzzle) return apiError("Unknown puzzleId.", 404);
 
+  // Only the verified attempt can select a line. The rest of the branch
+  // library, notes, and quarantined content never enter this response.
+  const move = tokenResult.payload.userMove;
+  const match =
+    move && puzzle.wrongBranches?.find((branch) => coordEquals(branch.userWrongMove, move));
+  const reply =
+    match && getCoachAccess(puzzle).capabilities.fullCoach
+      ? { from: move, move: match.refutation[0] }
+      : undefined;
   return createApiResponse({
     correct: puzzle.correct,
     solutionNote: puzzle.solutionNote,
     solutionSequence: puzzle.solutionSequence,
+    reply,
   });
 }

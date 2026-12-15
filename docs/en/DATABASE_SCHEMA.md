@@ -197,19 +197,36 @@ Admin-assigned Pro access by email without Stripe checkout.
 
 ---
 
+### 10. `stripe_checkout_attempts`
+
+One row per account reserves checkout across tabs and servers. A matching open session can be reused. A different price requires closing the old session first. Completion or expiry allows cleanup after verification. Checkout URLs are never stored.
+
+| Column       | Type          | Purpose                                                                                      |
+| ------------ | ------------- | -------------------------------------------------------------------------------------------- |
+| `user_id`    | `uuid`        | Primary key referencing `auth.users(id)`. Deletion is restricted while a reservation exists. |
+| `attempt_id` | `uuid`        | Generated UUID for the reservation and Stripe idempotency key.                               |
+| `price_id`   | `text`        | Server-selected recurring price.                                                             |
+| `session_id` | `text`        | Unique session ID, initially null.                                                           |
+| `created_at` | `timestamptz` | Reservation time. Defaults to `now()`.                                                       |
+
+RLS is enabled. Only `service_role` has application access. Migration `0012_stripe_checkout_attempts.sql` revokes access from `public`, `anon` and `authenticated`.
+
+---
+
 ## RLS Summary
 
-| Table               | Policy                       | Access                                  |
-| ------------------- | ---------------------------- | --------------------------------------- |
-| `profiles`          | `own profile`                | Full CRUD (own row only)                |
-| `attempts`          | `own attempts select/insert` | SELECT + INSERT (own rows, append-only) |
-| `coach_usage`       | `own usage select`           | SELECT only (writes via service_role)   |
-| `subscriptions`     | `own subs select`            | SELECT only (writes via service_role)   |
-| `srs_cards`         | `own srs`                    | Full CRUD (own row only)                |
-| `stripe_events`     | `no public stripe events`    | No public access (service_role only)    |
-| `user_devices`      | `own devices select`         | SELECT only (writes via service_role)   |
-| `guest_coach_usage` | _(none)_                     | No client access (service_role only)    |
-| `manual_grants`     | _(none)_                     | No client access (service_role only)    |
+| Table                      | Policy                       | Access                                  |
+| -------------------------- | ---------------------------- | --------------------------------------- |
+| `profiles`                 | `own profile`                | Full CRUD (own row only)                |
+| `attempts`                 | `own attempts select/insert` | SELECT + INSERT (own rows, append-only) |
+| `coach_usage`              | `own usage select`           | SELECT only (writes via service_role)   |
+| `subscriptions`            | `own subs select`            | SELECT only (writes via service_role)   |
+| `srs_cards`                | `own srs`                    | Full CRUD (own row only)                |
+| `stripe_events`            | `no public stripe events`    | No public access (service_role only)    |
+| `user_devices`             | `own devices select`         | SELECT only (writes via service_role)   |
+| `guest_coach_usage`        | _(none)_                     | No client access (service_role only)    |
+| `manual_grants`            | _(none)_                     | No client access (service_role only)    |
+| `stripe_checkout_attempts` | _(none)_                     | No client access (service_role only)    |
 
 ---
 

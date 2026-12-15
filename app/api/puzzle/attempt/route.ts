@@ -1,7 +1,7 @@
 import { getPuzzle } from "@/content/puzzles";
 import { apiError, createApiResponse, parseMutationBody } from "@/lib/apiHeaders";
-import { isInBounds, isOccupied } from "@/lib/board/board";
 import { judgeMove } from "@/lib/board/judge";
+import { checkMove, initialPosition } from "@/lib/board/position";
 import { getClientIP } from "@/lib/clientIp";
 import { createRevealToken } from "@/lib/puzzle/revealToken";
 import { checkRateLimit, createRateLimiter } from "@/lib/rateLimit";
@@ -22,19 +22,22 @@ export async function POST(request: Request) {
 
   const { puzzleId, userMove } = parsed.data;
   const ip = getClientIP(request);
-  const limitRes =
-    (await checkRateLimit(rateLimiter, `${ip}:puzzle-attempt`, "[puzzle-attempt]")) ??
-    (await checkRateLimit(rateLimiter, `${ip}:puzzle-attempt:${puzzleId}`, "[puzzle-attempt]"));
+  const bucket = `${ip}:puzzle-attempt`;
+  const limitRes = await checkRateLimit(
+    rateLimiter,
+    [bucket, `${bucket}:${puzzleId}`],
+    "[puzzle-attempt]",
+  );
   if (limitRes) return limitRes;
 
   const puzzle = await getPuzzle(puzzleId);
   if (!puzzle) return apiError("Unknown puzzleId.", 404);
-  if (!isInBounds(userMove, puzzle.boardSize) || isOccupied(puzzle.stones, userMove)) {
+  if (!checkMove(initialPosition(puzzle), userMove).legal) {
     return apiError("Invalid move.", 400);
   }
 
   const correct = judgeMove(puzzle, userMove);
-  const revealToken = createRevealToken({ puzzleId });
+  const revealToken = createRevealToken({ puzzleId, userMove });
 
   return createApiResponse({
     puzzleId,

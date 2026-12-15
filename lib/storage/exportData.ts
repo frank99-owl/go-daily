@@ -4,6 +4,8 @@
  * Allows users to backup and restore their attempt history.
  */
 
+import type { AttemptRecord } from "@/types";
+
 import { attemptKey } from "./attemptKey";
 import { isAttemptRecord, loadAttempts, replaceAttempts } from "./storage";
 
@@ -16,10 +18,28 @@ export interface ExportPayload {
   };
 }
 
+// A backup contains durable study history only. Old backups may include
+// short-lived proofs, which the result page can renew from the original move.
+function backupAttempt({
+  puzzleId,
+  date,
+  userMove,
+  correct,
+  solvedAtMs,
+}: AttemptRecord): AttemptRecord {
+  return {
+    puzzleId,
+    date,
+    userMove: userMove && { x: userMove.x, y: userMove.y },
+    correct,
+    solvedAtMs,
+  };
+}
+
 export function exportUserData(): ExportPayload | null {
   if (typeof window === "undefined") return null;
 
-  const attempts = loadAttempts();
+  const attempts = loadAttempts().map(backupAttempt);
 
   return {
     version: 1,
@@ -114,8 +134,8 @@ export function importUserData(jsonString: string): {
       return true;
     });
 
-    const merged = [...existing, ...newAttempts];
-    replaceAttempts(merged);
+    const merged = [...existing, ...newAttempts.map(backupAttempt)];
+    replaceAttempts(merged, { requirePersistence: true });
 
     return { ok: true, count: newAttempts.length, total: merged.length };
   } catch {

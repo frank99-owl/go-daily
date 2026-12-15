@@ -21,9 +21,9 @@ go-daily는 분산된 불리언(boolean) 체크 대신 중앙 집중식 **조회
 
 Stripe 상태가 `past_due`인 구독은 Pro를 무기한 유지하지 않습니다. `lib/entitlements.ts`는 `current_period_end + 7일`의 유예 기간 내에만 `past_due`를 Pro로 처리합니다. `past_due` 구독의 경우 webhook이 이 열에 저장하는 값은 '마지막으로 결제된 시점', 즉 미결제 갱신을 위해 Stripe가 이미 시작한 기간의 시작 시각이므로, 유예는 갱신 결제 실패로부터 7일입니다(2026-11 이전에는 그 기간의 종료 시각을 저장해 유예가 미결제 기간 전체 + 7일이 되었습니다). 기간 만료 데이터가 누락되었거나 이 기간을 초과하면 유효한 `manual_grants`가 적용되지 않는 한 Free 플랜으로 대체됩니다. `/admin` Operations Snapshot에는 추적용 유예 기간 내 및 만료된 `past_due` 수가 보고됩니다.
 
-### 캐시 전략 (Next.js 16)
+### 이용 권한 판정
 
-우리는 `'use cache'` 지시어와 `cacheTag`를 활용합니다. Stripe 웹훅이 구독 정보를 업데이트하면 `revalidateTag('entitlements:' + userId)`를 호출하여 UI에 즉시 변경 사항이 반영되도록 합니다.
+`resolveViewerPlan`은 저장된 구독 상태와 결제가 끝난 기간을 바탕으로 플랜을 판정합니다. Pro가 아니면 유효한 수동 부여 내역도 확인합니다. 결제 후 돌아오는 화면만으로 권한을 부여하지 않습니다.
 
 ### 수동 Pro 부여(`manual_grants` / `lib/entitlementsServer.ts`)
 
@@ -60,9 +60,10 @@ Stripe 없이 이메일로 Pro를 부여할 때는 `manual_grants` 테이블과 
 
 ## 3. 구독 관리 (`lib/stripe/`)
 
-- **결제**: Stripe Adaptive Pricing을 사용하여 사용자 IP에 따라 $4.9 USD를 한국 원화(KRW) 등 적절한 현지 통화로 자동 변환합니다.
+- 서버에서 월간 또는 연간 가격을 선택합니다. `stripe_checkout_attempts`에 계정당 한 행을 확보해 여러 탭에서 중복 결제를 방지합니다. 제약 조건은 [데이터베이스 스키마](DATABASE_SCHEMA.md)를 참고하세요.
+- `STRIPE_TRIAL_DAYS`의 기본값은 3일이며 0으로 설정하면 체험이 비활성화됩니다. 구독 기록이 있는 계정은 해지했더라도 체험 기간을 추가로 받지 않습니다.
 - **웹훅 멱등성**: 모든 Stripe 이벤트는 처리 전 `stripe_events` 테이블에 기록됩니다. 이벤트가 중복 전달되면 시스템은 이를 감지하고 처리를 건너뜁니다.
-- **무료 체험**: 모든 Pro 구독에 대해 3일간의 무료 체험을 필수화했습니다. 결제 수단 사전 등록(`payment_method_collection: 'always'`)을 요구하여 유료 전환율을 극대화했습니다. 체험은 계정당 한 번만 제공됩니다. 이미 `subscriptions` 행이 있는 계정(해지 후에도 행은 남습니다)은 체험 없이 결제되며, 요금 페이지도 체험 문구를 표시하지 않습니다. 2026-11 이전에는 결제할 때마다 새 체험이 시작되어, 체험 중 해지하고 다시 구독하면 Pro를 무기한 사용할 수 있었습니다.
+- 웹훅이 최신 구독, 소유자, 가격을 확인합니다. 알림이 누락된 결제는 매일 실행하는 대조 작업으로 반영할 수 있습니다. 응답 및 재시도 동작은 [API 문서](API_REFERENCE.md)를 참고하세요.
 
 ## 4. 퍼즐 컬렉션 및 필터 (`lib/puzzle/puzzleCollections.ts`)
 
@@ -95,7 +96,7 @@ Stripe 없이 이메일로 Pro를 부여할 때는 `manual_grants` 테이블과 
 
 ## 6. 학습 루프 (The Learning Loop)
 
-목표 사용자 경로는 `onboarding → first puzzle → result → coach → review → next recommendation`입니다:
+결과 화면에서 응수를 놓아 보고 무르거나 정답과 비교할 수 있습니다. 확대해도 활로, 따내기, 패는 전체 판에서 판정합니다. 연습한 수는 해당 화면에만 남고 기록, 복습 일정, 코치 이용 횟수에 영향을 주지 않습니다. 재도전은 같은 문제를 엽니다. 코치는 직접 열 때만 불러옵니다.
 
 | 단계                | 사용자 피드백                                                   | 시스템 판단 기준                                                      |
 | ------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------- |
@@ -123,21 +124,24 @@ Stripe 없이 이메일로 Pro를 부여할 때는 `manual_grants` 테이블과 
 코칭 요청 보안 및 비용 제어는 `/api/coach`, `lib/promptGuard.ts`, `lib/coach/*`, `lib/rateLimit.ts` 및 관찰 가능성 래퍼가 공동으로 부담합니다:
 
 - **프롬프트 주입 방어**: 사용자 메시지는 먼저 `guardUserMessage()`를 통과합니다. 감지 로직에는 NFKC 정규화, Cyrillic/Greek 동형 문자 접기, 제로 폭 공백 제거, 압축 문자열 매칭, 키워드 밀도 검사 등이 포함됩니다. 주입 시도가 감지된 요청은 문제 조회, 할당량 차감, 모델 호출 전에 거부됩니다.
-- **요청 및 컨텍스트 버짓**: 코치 POST 요청 본문은 최대 8 KB로 제한됩니다. 대화 이력은 최대 6회 왕복까지 유지되고, 총 글자 수 버짓은 6,000자(메시지당 2,000자 절삭)이며, 업스트림 모델의 `max_tokens`는 400으로 고정되고 25초 타임아웃이 적용됩니다.
+- 요청 본문은 최대 8 KB입니다. 최근 메시지 6개를 각 2,000자, 총 6,000자까지 유지합니다. `COACH_MAX_TOKENS` 기본값 2,000은 추론과 표시되는 답변을 합친 한도입니다. 제한 시간은 25초입니다.
 - **할당량 및 속도 제한**: 전역 IP 속도 제한은 `createRateLimiter()`가 수행하며, 프로덕션에서 Upstash가 없는 경우 첫 검사 시 503 에러를 던집니다. 게스트 사용자는 기기당 일일/월간 제한 및 IP 일일 제한이 적용됩니다. 로그인 사용자는 동시 요청을 통한 우회를 방지하기 위해 Postgres RPC를 거쳐 일일/월간 할당량을 원자적으로 확인하고 인크리먼트합니다.
-- **할당량 차감 및 롤백**: 사용자가 연결을 강제로 끊어 횟수 집계를 우회하는 것을 막기 위해, 할당량은 모델 응답이 스트리밍되기 전에 먼저 차감됩니다. 업스트림 에러나 스트림 실패 시에는 차감이 롤백됩니다. 잘못된 요청, 프롬프트 가드 감지, 비지원 문제, 할당량 부족 등의 상황에서는 모델을 호출하지 않습니다.
+- 스트리밍 전에 이용 횟수를 차감합니다. 실패하거나 빈 응답이 돌아와 표시 가능한 문자를 전혀 전달하지 못한 경우에만 돌려줍니다. 일부를 전달한 뒤 연결이 끊기면 1회로 집계합니다.
 - **비용 관찰 가능성**: 서버 측 PostHog에는 모델명, 공급자, 소요 시간, 토큰 수만 기록되며, 사용자의 입력, AI 응답, SGF 기보, 또는 내부 ID는 전송되지 않습니다. 공급자로부터 사용량이 반환되지 않는 경우 `usageAvailable=false`로 기록됩니다.
 
 ## 8. 퍼널 및 이벤트 (Funnel & Events)
 
 PostHog 이벤트는 활성화, 리텐션, 코치, 유료 전환 4개 카테고리로 분류되며 신뢰할 수 있는 단일 소스는 `lib/posthog/eventTypes.ts`에 정의되어 있습니다. 클라이언트는 `track()`, 서버는 `captureServerEvent()`를 통해 이벤트를 전송합니다. 테스트 환경에서는 모크 래퍼를 사용하여 실제 네트워크 전송을 방지합니다.
 
-| 분류       | 이벤트                                                                                                              | 저민감도 속성 경계                                                                              |
-| ---------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Activation | `onboarding_started`, `first_move_played`, `first_puzzle_completed`, `result_viewed`, `next_recommendation_clicked` | `locale`, `source`, `level`, `tag`, `difficulty`, `contentTier`, `result`, `recommendationType` |
-| Retention  | `review_page_viewed`, `review_item_opened`, `stats_page_viewed`, `review_recommendation_viewed`                     | `locale`, `source`, `plan`, `tag`, `difficulty`, `result`, `recommendationType`                 |
-| Coach      | `coach_opened`, `coach_prompt_clicked`, `coach_response_completed`, `coach_error_shown`, `coach_quota_state_seen`   | `locale`, `source`, `contentTier`, `result`, `promptKey`                                        |
-| Conversion | `pricing_viewed`, `checkout_click`, `upsell_viewed`, `upsell_cta_clicked`                                           | `locale`, `source`, `plan`, `interval`                                                          |
+| 분류       | 이벤트                                                                                                              | 저민감도 속성 경계                                                                                       |
+| ---------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Activation | `onboarding_started`, `first_move_played`, `first_puzzle_completed`, `result_viewed`, `next_recommendation_clicked` | `locale`, `source`, `level`, `tag`, `difficulty`, `contentTier`, `result`, `recommendationType`          |
+| Practice   | `puzzle_started`, `puzzle_move_selected`, `puzzle_solved`, `solution_viewed`, `puzzle_study`                        | `locale`, `source`, `tag`, `difficulty`, `contentTier`, `entryChannel`, `durationMs`, `result`, `action` |
+| Retention  | `review_page_viewed`, `review_item_opened`, `stats_page_viewed`, `review_recommendation_viewed`                     | `locale`, `source`, `plan`, `tag`, `difficulty`, `result`, `recommendationType`                          |
+| Coach      | `coach_opened`, `coach_prompt_clicked`, `coach_response_completed`, `coach_error_shown`, `coach_quota_state_seen`   | `locale`, `source`, `contentTier`, `result`, `promptKey`                                                 |
+| Conversion | `pricing_viewed`, `checkout_click`, `upsell_viewed`, `upsell_cta_clicked`                                           | `locale`, `source`, `plan`, `interval`                                                                   |
+
+처음 세 연습 이벤트의 `entryChannel`로 `?via=youtube`, `?via=x`, `?via=reddit` 경로를 비교합니다. 문제 화면마다 첫 합법수 선택만 기록하며 각 연습 동작은 결과 화면마다 한 번만 집계합니다. 이제 `coach_opened`는 직접 열 때 기록하므로 이전 자동 표시 횟수와 집계 기준이 다릅니다.
 
 개인정보 경계: 이벤트 속성에는 원본 SGF 기보, 사용자의 자유 입력 텍스트, AI와의 대화 내용, 이메일, 사용자 ID, Stripe 고객/구독 ID, 기기 ID, 또는 리빌 토큰을 전송하지 않습니다. 서버 측 PostHog의 `distinctId`는 SHA-256 파생 값을 사용하여 데이터베이스나 결제 시스템 ID 노출을 방지합니다. `captureServerEvent()`는 전송 전 민감한 키나 값을 검사하고 감지 시 이벤트를 차단하고 저민감도 경고 메시지만 로그에 기록합니다.
 

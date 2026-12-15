@@ -1,9 +1,14 @@
 import crypto from "crypto";
 
+import type { Coord } from "@/types";
+import { CoordSchema } from "@/types/schemas";
+
 const DEFAULT_TTL_MS = 10 * 60 * 1000;
 
 type RevealTokenPayload = {
   puzzleId: string;
+  // Older tokens still unlock the solution, but never a move-specific reply.
+  userMove?: Coord;
   exp: number;
   nonce: string;
 };
@@ -44,15 +49,18 @@ function safeEqual(a: string, b: string): boolean {
 
 export function createRevealToken({
   puzzleId,
+  userMove,
   ttlMs = DEFAULT_TTL_MS,
   nowMs = Date.now(),
 }: {
   puzzleId: string;
+  userMove?: Coord;
   ttlMs?: number;
   nowMs?: number;
 }): string {
   const payload: RevealTokenPayload = {
     puzzleId,
+    ...(userMove ? { userMove: { x: userMove.x, y: userMove.y } } : {}),
     exp: nowMs + ttlMs,
     nonce: crypto.randomBytes(16).toString("base64url"),
   };
@@ -88,6 +96,7 @@ export function verifyRevealToken({
   if (
     !payload ||
     typeof payload.puzzleId !== "string" ||
+    (payload.userMove !== undefined && !CoordSchema.safeParse(payload.userMove).success) ||
     typeof payload.exp !== "number" ||
     typeof payload.nonce !== "string"
   ) {

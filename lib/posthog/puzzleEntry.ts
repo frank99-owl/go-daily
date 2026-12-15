@@ -1,4 +1,4 @@
-// Only explicit outbound link labels may reach the two puzzle events.
+// Only explicit outbound link labels may reach the start, first selection and submission.
 // No raw query fields, referrer URLs, identifiers or persistent attribution.
 const channels = [
   "share",

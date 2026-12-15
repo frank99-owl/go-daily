@@ -17,38 +17,60 @@ type CreateAttemptRecordInput = {
 let _attemptsCache: { data: AttemptRecord[]; ts: number } | null = null;
 const ATTEMPTS_CACHE_TTL_MS = 1000;
 
+// Never overwrite an unreadable history with an empty one. Keep new
+// attempts in memory only until the next full page load.
+let temporaryAttempts: AttemptRecord[] | null = null;
+
+export function isAttemptStorageTemporary(): boolean {
+  return temporaryAttempts !== null;
+}
+
 export function loadAttempts(): AttemptRecord[] {
   if (typeof window === "undefined") return [];
+  if (temporaryAttempts !== null) return temporaryAttempts;
 
   const now = Date.now();
   if (_attemptsCache && now - _attemptsCache.ts < ATTEMPTS_CACHE_TTL_MS) {
     return _attemptsCache.data;
   }
 
-  // Try integrity-protected load first
-  const protectedData = loadWithIntegrity<AttemptRecord>(ATTEMPTS_STORAGE_KEY);
-  if (protectedData !== null) {
-    _attemptsCache = { data: protectedData, ts: now };
-    return protectedData;
+  try {
+    const data = readStoredAttempts();
+    _attemptsCache = { data, ts: now };
+    return data;
+  } catch (err) {
+    if (!(err instanceof DOMException)) throw err;
+    temporaryAttempts = _attemptsCache?.data ?? [];
+    return temporaryAttempts;
   }
+}
+
+function readStoredAttempts(): AttemptRecord[] {
+  const protectedData = loadWithIntegrity<AttemptRecord>(ATTEMPTS_STORAGE_KEY);
+  if (protectedData !== null) return protectedData;
 
   // Fall back to plain data (migration path for existing users)
   const plain = migratePlainData(ATTEMPTS_STORAGE_KEY, isAttemptRecord);
   if (plain !== null) {
     // Migrate to new format
     saveWithIntegrity(ATTEMPTS_STORAGE_KEY, plain);
-    _attemptsCache = { data: plain, ts: now };
     return plain;
   }
 
-  _attemptsCache = { data: [], ts: now };
   return [];
 }
 
-export function replaceAttempts(records: AttemptRecord[]): void {
+export function replaceAttempts(
+  records: AttemptRecord[],
+  { requirePersistence = false } = {},
+): void {
   if (typeof window === "undefined") return;
+  if (temporaryAttempts !== null || !saveWithIntegrity(ATTEMPTS_STORAGE_KEY, records)) {
+    // Restoring a backup must not report success if a reload would lose it.
+    if (requirePersistence) throw new Error("Persistent storage unavailable");
+    temporaryAttempts = records;
+  }
   _attemptsCache = null;
-  saveWithIntegrity(ATTEMPTS_STORAGE_KEY, records);
 }
 
 /**
@@ -60,9 +82,7 @@ export function saveAttempt(record: AttemptRecord): void {
   if (typeof window === "undefined") return;
   // Invalidate cache before reading so we get fresh data
   _attemptsCache = null;
-  const all = loadAttempts();
-  all.push(record);
-  replaceAttempts(all);
+  replaceAttempts([...loadAttempts(), record]);
 }
 
 export function createAttemptRecord({

@@ -11,7 +11,7 @@
 ![Supabase](https://img.shields.io/badge/Supabase-auth%2Bdb-3ecf8e?logo=supabase)
 ![Stripe](https://img.shields.io/badge/Stripe-payments-626cd9?logo=stripe)
 
-▶️ **[在 YouTube 上观看产品演示](https://youtu.be/3uuFm-bnrSc)**
+**[试下影片里的这道题](https://go-daily.app/zh/puzzles/p-00003?via=github)** · [观看短片](https://youtu.be/nzwg5MhlTFU) · [早期产品演示](https://youtu.be/3uuFm-bnrSc)
 
 ## 概览
 
@@ -23,16 +23,18 @@
 
 | 维度         | 说明                                                              |
 | ------------ | ----------------------------------------------------------------- |
-| **每日练习** | 精选题库、沉浸流程、棋盘键盘可操作                                |
+| **每日练习** | 放大局部、轮流执黑白试下、悔棋，和正解对照。                      |
 | **AI 教练**  | 流式 Coach API、配额与人格、按题目质量分层准入                    |
 | **全球化**   | 语言路径前缀、sitemap 与题库规模同步增长、地区化定价              |
 | **可运维**   | API 与数据库文档化；CI 覆盖格式、Lint、校验、类型检查、测试与构建 |
 
-## Phase 3 状态
+## 做完一题，继续复盘
 
-Phase 3 首轮已经完成：内容质量基线、学习闭环、商业化文案、Funnel 事件、AI 安全与成本控制、发布材料与生产配置验收均已整理。2026-05-19 已完成生产发布窗口验证：Vercel Production redeploy、Resend 真实发信、Stripe live $1 支付与退款 smoke 均通过；最终 `preflight:prod -- --check-remote --stripe-mode=live` 为 **123 pass / 0 warn / 0 fail**。
+可以先试试上面的题，再看影片。提交后，沿着自己的落子继续推演，或退回去换个应法。只有正式提交才会计入答题记录和复习安排。支持教练的题目可按需展开讲解。
 
-后续公开发布动作仍需单独审批：`git push`、创建 GitHub release、公开公告、面向外部用户的邀请或营销发送。
+## 维护与发布
+
+近期改动见[更新记录](CHANGELOG.md)，验收流程见[发布手册](docs/zh/RELEASE_RUNBOOK.md)。推送、部署、创建 GitHub Release 和对外公告分别按授权执行。
 
 发布前材料见 [发布清单](docs/zh/LAUNCH_CHECKLIST.md)、[收入实验](docs/zh/REVENUE_EXPERIMENTS.md)、[用户访谈脚本](docs/zh/USER_INTERVIEW_SCRIPT.md)、[30/60/90 天路线图](docs/zh/ROADMAP_30_60_90.md) 与英文 [case study](docs/en/CASE_STUDY.md)。
 

@@ -1,6 +1,6 @@
 # 发布 Runbook
 
-**生成日期**: 2026-05-20
+**更新日期**: 2026-12-15
 **适用范围**: go-daily 生产发布窗口、热修复发布、发布后 24 小时观察
 
 本 runbook 只定义操作顺序和验收口径；推送代码、部署生产、创建 GitHub release、公开公告或外部用户触达仍需 Frank 单独批准。
@@ -21,20 +21,26 @@ npm run format:check
 npm run lint
 npm run validate:puzzles
 npm run validate:messages
+npm run validate:context
 npx tsc --noEmit
-npm run test
+npm run typecheck:scripts
+npm audit --omit=dev --audit-level=high
+npm run test:coverage
 npm run build
+npm run test:e2e
 ```
 
 生产发布窗口前再运行：
 
 ```bash
 npm run preflight:prod -- --check-remote --stripe-mode=live
-npm run email:smoketest
+npm run email:smoketest -- --check-remote
 npm run supabase:health
 ```
 
 若改动只涉及文档，可只跑 `format:check`；若涉及内容、权益、支付、同步或 Coach，必须跑完整命令。
+
+邮件命令仅查询域名与 DNS。真实发信和实际扣款需单独批准。浏览器回归测试默认使用本地构建和模拟服务，切勿将整套测试直接指向生产环境。
 
 ### 数据库迁移
 
@@ -50,18 +56,20 @@ npm run supabase:health
 发布后按以下顺序检查：
 
 1. `/api/health` 返回 200。
-2. `/en/pricing`、`/zh/today`、任一题目页返回 200。
+2. `/en/pricing`、`/zh/today`、`/en/puzzles/p-00003` 返回 200。确认题目的 Open Graph 和 Twitter 预览都指向同一题的 `preview.png`，图片只显示初始棋形。按[复盘验收步骤](OPERATIONS_QA.md)检查提交、提子、悔棋和重做。使用独立的游客会话，避免影响个人记录。
 3. 登录后 `/api/auth/device` 正常登记设备。
 4. 免费 / Pro / 手动授予账号的权益显示符合预期。
 5. Coach ready 题可打开 SSE；非 ready 题显示能力边界，不开放完整 Coach。
 6. Stripe Checkout test/live smoke 只在批准的发布窗口执行。
 7. `/admin` Operations Snapshot 检查：
-   - `Coach-ready = 20`
+   - `coachReadyApprovedCount` 与本次发布的 `content/data/coachReadyIds.json` 条目数一致。候选题数是另一个指标。
    - `Past due expired = 0` 或已有跟进记录
    - `Webhook failures = 0`
    - `Attempt rows, 7d` 和 `Devices seen, 7d` 没有异常归零
 
 ## 4. 回滚方式
+
+发布前记录当前生产部署及 Git 提交。复盘和限流更新沿用原有数据库结构和 Redis 计数键。若需要回滚，保留迁移 `0012` 的表、存量结账记录和原有限流窗口。回滚后再次验证健康检查、提交与看答案，再检查计费错误指标。
 
 | 场景                    | 首选回滚                                                              | 注意事项                                |
 | ----------------------- | --------------------------------------------------------------------- | --------------------------------------- |

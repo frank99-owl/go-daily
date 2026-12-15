@@ -446,6 +446,68 @@ describe("/api/coach", () => {
     expect(createCompletionMock).not.toHaveBeenCalled();
   });
 
+  it.each(["member", "guest"])(
+    "rejects a suicidal %s move before using coach quota or contacting the model",
+    async (viewer) => {
+      const guest = viewer === "guest";
+      if (guest) supabaseMocks.createServerClient.mockResolvedValueOnce(buildServerSupabase(null));
+      const puzzle = (await getPuzzle("p-00001"))!;
+      vi.mocked(getPuzzle).mockResolvedValueOnce({
+        ...puzzle,
+        stones: [
+          { x: 1, y: 2, color: "white" },
+          { x: 2, y: 1, color: "white" },
+        ],
+      });
+      vi.clearAllMocks();
+
+      const response = await POST(
+        makeRequest(
+          {
+            puzzleId: puzzle.id,
+            locale: "en",
+            userMove: { x: 1, y: 1 },
+            history: [{ role: "user", content: "Why?", ts: 1 }],
+          },
+          guest ? { headers: { "x-go-daily-guest-device-id": "guest-123" } } : undefined,
+        ),
+      );
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error: "Invalid move." });
+      expect(supabaseMocks.createServiceClient).not.toHaveBeenCalled();
+      expect(guestUsageMocks.getGuestUsage).not.toHaveBeenCalled();
+      expect(guestUsageMocks.tryIncrementGuestUsage).not.toHaveBeenCalled();
+      expect(guestUsageMocks.incrementIpCounter).not.toHaveBeenCalled();
+      expect(createCompletionMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("allows a move with no adjacent empties when it captures a stone", async () => {
+    const puzzle = (await getPuzzle("p-00001"))!;
+    vi.mocked(getPuzzle).mockResolvedValueOnce({
+      ...puzzle,
+      stones: [
+        { x: 1, y: 2, color: "white" },
+        { x: 2, y: 1, color: "white" },
+        { x: 3, y: 1, color: "black" },
+        { x: 2, y: 2, color: "black" },
+      ],
+    });
+    createCompletionMock.mockReturnValue(mockStream("Coach reply"));
+    const response = await POST(
+      makeRequest({
+        puzzleId: puzzle.id,
+        locale: "en",
+        userMove: { x: 1, y: 1 },
+        history: [{ role: "user", content: "Why?", ts: 1 }],
+      }),
+    );
+    expect(response.status).toBe(200);
+    await readSse(response);
+    expect(createCompletionMock).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects suspicious prompt-injection content", async () => {
     vi.mocked(getPuzzle).mockClear();
 
@@ -541,10 +603,7 @@ describe("/api/coach", () => {
     );
 
     expect(response.status).toBe(503);
-    expect(errorSpy).toHaveBeenCalledWith("[coach] rate limiter failed closed", {
-      key: expect.any(String),
-      err: expect.any(Error),
-    });
+    expect(errorSpy).toHaveBeenCalledWith("[coach] rate limiter failed closed");
   });
 
   it("returns 500 when the API key is missing", async () => {

@@ -11,7 +11,7 @@
 ![Supabase](https://img.shields.io/badge/Supabase-auth%2Bdb-3ecf8e?logo=supabase)
 ![Stripe](https://img.shields.io/badge/Stripe-payments-626cd9?logo=stripe)
 
-▶️ **[Watch the Product Demo on YouTube](https://youtu.be/3uuFm-bnrSc)**
+**[Play the same position](https://go-daily.app/en/puzzles/p-00003?via=github)** · [Watch the short film](https://youtu.be/nzwg5MhlTFU) · [Earlier product demo](https://youtu.be/3uuFm-bnrSc)
 
 ## Overview
 
@@ -23,16 +23,18 @@ Technically, the product is a **Next.js 16 (App Router)** stack on **Supabase** 
 
 | Focus              | What you get                                                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| **Daily practice** | Curated puzzles, habit-friendly flow, keyboard-accessible board                                                           |
+| **Daily practice** | Zoom in on a corner, play both sides, undo a move and compare your line with the solution.                                |
 | **AI coach**       | Streaming coach API, fair-use quotas, persona system, puzzle quality-tier eligibility                                     |
 | **Global product** | Locale-prefixed routing, SEO-scale sitemap with the puzzle corpus, adaptive pricing                                       |
 | **Operations**     | Documented APIs & schema, automated CI (format → lint → validate → typecheck → test → build), security disclosure process |
 
-## Launch readiness
+## Practice and review
 
-Phase 3 first-pass readiness is complete: content quality baselining, the learning loop, commercial copy, funnel events, AI safety/cost controls, launch materials, and production configuration checks are documented. On 2026-05-19, the production release window passed: Vercel Production redeploy, Resend real-send smoke, and Stripe live $1 payment/refund smoke all succeeded; final `preflight:prod -- --check-remote --stripe-mode=live` passed with **123 pass / 0 warn / 0 fail**.
+Try the linked problem before watching the film. After you submit a move, play out a reply or try a different continuation. Only a submitted answer counts toward your history and review schedule. Open the coach when you want an explanation on an eligible puzzle.
 
-Public release actions remain separate and require explicit approval: pushing code, creating a GitHub release, public announcements, and external user outreach.
+## Current release notes
+
+See the [changelog](CHANGELOG.md) and the [release checklist](docs/zh/RELEASE_RUNBOOK.md) for changes and verification steps. A deployment, a GitHub release and a public announcement each need approval.
 
 For a concise product/engineering narrative, see the [case study](docs/en/CASE_STUDY.md). For launch operations, see the Chinese-first [launch checklist](docs/zh/LAUNCH_CHECKLIST.md).
 

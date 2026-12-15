@@ -197,19 +197,36 @@ Stripe 없이 이메일로 Pro를 부여하기 위한 관리자 테이블.
 
 ---
 
+### 10. `stripe_checkout_attempts`
+
+여러 탭과 서버에 걸쳐 결제가 중복되지 않도록 계정마다 한 행을 확보합니다. 가격이 같으면 열린 세션을 다시 사용합니다. 가격 변경 시 기존 세션을 먼저 닫습니다. 완료 확인 또는 만료 후 정리하며 결제 URL은 저장하지 않습니다.
+
+| 열           | 타입          | 용도                                                                     |
+| ------------ | ------------- | ------------------------------------------------------------------------ |
+| `user_id`    | `uuid`        | `auth.users(id)`를 참조하는 기본 키. 예약 중에는 계정 삭제를 제한합니다. |
+| `attempt_id` | `uuid`        | 자동 생성한 UUID. 예약 식별과 Stripe 멱등성 키 생성에 사용합니다.        |
+| `price_id`   | `text`        | 서버가 선택한 정기 결제 가격.                                            |
+| `session_id` | `text`        | 고유 세션 ID. 초기값은 null입니다.                                       |
+| `created_at` | `timestamptz` | 생성 시각. 기본값은 `now()`입니다.                                       |
+
+RLS가 활성화되며 앱에서는 `service_role`만 접근할 수 있습니다. `0012_stripe_checkout_attempts.sql`에서 `public`, `anon`, `authenticated` 권한을 회수합니다.
+
+---
+
 ## RLS 요약
 
-| 테이블              | 정책                         | 접근 권한                               |
-| ------------------- | ---------------------------- | --------------------------------------- |
-| `profiles`          | `own profile`                | 전체 CRUD(본인 행만)                    |
-| `attempts`          | `own attempts select/insert` | SELECT + INSERT(본인 행만, append-only) |
-| `coach_usage`       | `own usage select`           | SELECT만(service_role을 통한 쓰기)      |
-| `subscriptions`     | `own subs select`            | SELECT만(service_role을 통한 쓰기)      |
-| `srs_cards`         | `own srs`                    | 전체 CRUD(본인 행만)                    |
-| `stripe_events`     | `no public stripe events`    | 외부 접근 불가(service_role 전용)       |
-| `user_devices`      | `own devices select`         | SELECT만(service_role을 통한 쓰기)      |
-| `guest_coach_usage` | (없음)                       | 클라이언트 접근 불가(service_role 전용) |
-| `manual_grants`     | (없음)                       | 클라이언트 접근 불가(service_role 전용) |
+| 테이블                     | 정책                         | 접근 권한                               |
+| -------------------------- | ---------------------------- | --------------------------------------- |
+| `profiles`                 | `own profile`                | 전체 CRUD(본인 행만)                    |
+| `attempts`                 | `own attempts select/insert` | SELECT + INSERT(본인 행만, append-only) |
+| `coach_usage`              | `own usage select`           | SELECT만(service_role을 통한 쓰기)      |
+| `subscriptions`            | `own subs select`            | SELECT만(service_role을 통한 쓰기)      |
+| `srs_cards`                | `own srs`                    | 전체 CRUD(본인 행만)                    |
+| `stripe_events`            | `no public stripe events`    | 외부 접근 불가(service_role 전용)       |
+| `user_devices`             | `own devices select`         | SELECT만(service_role을 통한 쓰기)      |
+| `guest_coach_usage`        | (없음)                       | 클라이언트 접근 불가(service_role 전용) |
+| `manual_grants`            | (없음)                       | 클라이언트 접근 불가(service_role 전용) |
+| `stripe_checkout_attempts` | (없음)                       | 클라이언트 접근 불가(service_role 전용) |
 
 ---
 

@@ -6,7 +6,6 @@ import { getPuzzle } from "@/content/puzzles";
 import { getMessages } from "@/lib/i18n/metadata";
 import { parseOnboardingLevel } from "@/lib/puzzle/onboardingLevels";
 import { toPublicPuzzle } from "@/lib/puzzle/publicPuzzle";
-import { getPuzzleForDate, todayLocalKey } from "@/lib/puzzle/puzzleOfTheDay";
 import type { Locale } from "@/types";
 
 import { ResultClient, type ResultSource } from "./ResultClient";
@@ -41,10 +40,7 @@ export default async function ResultPage(props: {
     return notFound();
   }
 
-  const [puzzle, todayPuzzle] = await Promise.all([
-    getPuzzle(id),
-    getPuzzleForDate(todayLocalKey()),
-  ]);
+  const puzzle = await getPuzzle(id);
 
   if (!puzzle) {
     return notFound();
@@ -55,7 +51,7 @@ export default async function ResultPage(props: {
       <Suspense fallback={null}>
         <ResultClient
           initialPuzzle={toPublicPuzzle(puzzle)}
-          todayPuzzleId={todayPuzzle.id}
+          key={puzzle.id}
           source={normalizeResultSource(searchParams.source)}
           onboardingLevel={parseOnboardingLevel(searchParams.level) ?? undefined}
         />

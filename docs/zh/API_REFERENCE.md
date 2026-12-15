@@ -76,6 +76,8 @@
 - 配额：`coach_usage` / `guest_coach_usage` 经 Postgres RPC 原子自增（见数据库文档）
 - 访客设备用量写入 Supabase `guest_coach_usage` 仅经 `service_role`；**按 IP 的访客日上限**（`checkIpLimit`、`GUEST_IP_DAILY_LIMIT`，当前每 IP 每 UTC 日 **20** 次）在配置 Upstash 时走 **Redis**，否则为 `guestCoachUsage.ts` 进程内 `Map`。
 
+教练和判题接口共用落子规则。非法落子返回 `400`，不会扣除教练额度或调用模型。
+
 ### `GET /api/coach`
 
 获取当前调用方的教练用量摘要。
@@ -111,6 +113,10 @@
 
 ## 2. 题目 API
 
+### `GET /{locale}/puzzles/{id}/preview.png`
+
+按需生成 1200 × 630 PNG，仅展示初始棋形和英文题面。标题、描述及图片替代文本按页面语言显示。图片不含答案、答题记录或账号信息。未知题目返回 `404`。
+
 ### `POST /api/puzzle/attempt` (`app/api/puzzle/attempt/route.ts`)
 
 校验用户的落子是否正确。
@@ -134,13 +140,13 @@
 ```json
 {
   "puzzleId": "string",
-  "userMove": { "x": 0, "y": 0 },
+  "userMove": { "x": 4, "y": 4 },
   "correct": true,
-  "revealToken": "string" // 短时效令牌，用于查看正解
+  "revealToken": "string"
 }
 ```
 
-**防护**: 同源检查、IP + 按题目限流、落子边界校验。
+棋盘左上角为 (1,1)。接口校验同源请求，按 IP 和题目限流。越界、已有棋子或自杀的落子返回 `400`。签名令牌绑定题目和本次落子，有效期为十分钟。
 
 ### `POST /api/puzzle/reveal` (`app/api/puzzle/reveal/route.ts`)
 
@@ -157,7 +163,7 @@
 }
 ```
 
-**响应** (`200`): 完整题目解答，含 `correct`、`solutionNote` 和 `solutionSequence`。
+响应包含 `correct`、`solutionNote` 和可选的 `solutionSequence`。仅当该题开放完整教练功能，且签名中的错手恰好命中已批准的变化时，才附带 `reply`。其中 `from` 是本次错手，`move` 是对方第一手应对。未绑定落子的旧令牌仍可查看正解。接口不返回其余变化和分支注释。
 
 ### `POST /api/puzzle/random` (`app/api/puzzle/random/route.ts`)
 
@@ -206,6 +212,8 @@
 
 **响应** (`200`): `{ "url": "https://checkout.stripe.com/..." }`
 
+服务端选择价格，同价时复用未完成的会话。已有订阅仍可能扣款时返回 `409 already_subscribed`，结账尚待确认时返回 `409 checkout_pending`。限流服务异常时，结账和账单管理均返回 `503`。
+
 ### `POST /api/stripe/portal` (`portal/route.ts`)
 
 创建 Stripe 客户门户会话，用于管理订阅。
@@ -216,18 +224,15 @@
 
 ### `POST /api/stripe/webhook` (`webhook/route.ts`)
 
-Stripe Webhook 接收端。处理 `checkout.session.completed`、`customer.subscription.updated`、`customer.subscription.deleted` 和 `invoice.payment_failed` 事件。
+按原始请求体验证 Stripe 签名。即使没有长度头也最多接收 1,000,000 字节。先在 `stripe_events` 登记再处理。已处理的重复事件返回 `200`，并发处理中返回 `503`。
 
-**认证**: Stripe 签名验证（无用户会话）。
+`checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`
 
-**行为**:
+从 Stripe 读取当前订阅，核对归属和价格后再授予 Pro。实付金额为正的 `invoice.paid` 可记录首次付款日期。`invoice.payment_failed` 保留 Stripe 返回的状态。处理成功后按用户退订偏好发送适用的通知。
 
-- 通过 `stripe_events` 表实现幂等性（处理前先认领事件）。
-- 将订阅状态写入 `subscriptions` 表，并且始终以当时 Stripe 上的订阅为准（`subscriptions.retrieve`），不使用事件里携带的快照：Stripe 不保证事件顺序，失败的事件会重试数天，否则一个迟到的 `customer.subscription.updated` 会把已取消的订阅写回 `active`。获取失败时返回 500，由 Stripe 重试。
-- `invoice.payment_failed` 按 Stripe 返回的状态写入，不再强制写成 `past_due`。
-- 在 `checkout.session.completed` 后发送 Pro 开通 / 试用开始服务邮件。
-- 在 `invoice.payment_failed` 时发送付款失败邮件。
-- `Content-Length > 1 MB` 的请求在读取正文前即被拒绝，返回 HTTP 413。
+### `GET /api/cron/stripe-reconcile`
+
+Vercel 每日 03:00 UTC 调用此鉴权任务。每轮最多核对 40 条订阅和 40 个结账会话，补同步已完成的结账并清理已处理或过期的记录。成功返回 `synced`、`cleared`、`failed`。未授权返回 `401`，部分或全部失败返回 `503`。任务可能更新权益，不能用作健康检查。
 
 ---
 
@@ -419,7 +424,7 @@ Vercel Cron 处理器，发送每日题目提醒邮件。只发给近 30 天内�
 
 `MemoryRateLimiter` 对键数量上限为 50,000；超限时按插入顺序删除最旧键，并定期清理空闲键。默认：每键每 60 秒窗口内 10 次请求（可通过 `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` 覆盖）。
 
-各路由使用各自的键命名空间（`${ip}:puzzle-attempt`、`${ip}:training-level`、`${ip}:auth-device`、`coach-get:${ip}` 等），彼此不共享额度。限频在 Supabase 会话查询**之前**执行，未认证的洪水请求会被直接拒绝，不会打到数据库。
+判题和看答案各执行一次 Redis 脚本，先查 IP，再查该 IP 与题目组合。IP 超限时不更新单题计数。两个接口各有额度，内存限流遵循相同顺序。限流失败日志不记录原始键和服务商异常详情。
 
 这些 key 里的 `${ip}` 是 `getClientIP`（`lib/clientIp.ts`）返回的访客地址。生产环境的链路是 访客 → Cloudflare → Vercel，而 Vercel 会用「连接到它的地址」覆盖 `x-forwarded-for`，所以在代理之后这个头里是 Cloudflare 的边缘节点。因此 `getClientIP` 只在连接地址属于 Cloudflare 公布的网段时才返回 `CF-Connecting-IP`；直接打到 Vercel 的请求无论在该头里写什么，都按它自己的连接地址计。2026-11 之前限流按边缘地址计：同一边缘节点后的访客共用一个桶，同一客户端的请求又被分散到多个桶里。
 

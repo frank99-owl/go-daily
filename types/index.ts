@@ -15,6 +15,7 @@ import type {
   LocaleSchema,
   LocalizedTextSchema,
   PuzzleSchema,
+  PuzzleRevealSchema,
   PersonaIdSchema,
   PuzzleTagSchema,
   QuarantinedCoachBranchSchema,
@@ -62,11 +63,7 @@ export type PublicCoachAccess = {
   };
 };
 
-export type PuzzleReveal = {
-  correct: Coord[];
-  solutionNote: LocalizedText;
-  solutionSequence?: Stone[];
-};
+export type PuzzleReveal = z.infer<typeof PuzzleRevealSchema>;
 
 export interface PuzzleSummary {
   id: string;

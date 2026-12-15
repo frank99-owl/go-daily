@@ -83,7 +83,23 @@ describe("TodayClient keyboard support", () => {
         expect.objectContaining({ entryChannel: "share", source: "library" }),
       );
       window.history.replaceState(null, "", "/en/puzzles/cld-001");
-      fireEvent.keyDown(container.querySelector('[tabindex="0"]')!, { key: "Enter" });
+      const board = container.querySelector('[tabindex="0"]')!;
+      fireEvent.keyDown(board, { key: "Enter" });
+      fireEvent.keyDown(board, { key: "ArrowRight" });
+      fireEvent.keyDown(board, { key: "Enter" });
+      expect(trackMock.mock.calls.filter(([name]) => name === "puzzle_move_selected")).toEqual([
+        [
+          "puzzle_move_selected",
+          {
+            entryChannel: "share",
+            locale: "en",
+            source: "library",
+            tag: "life-death",
+            difficulty: 1,
+            contentTier: "basic-explained",
+          },
+        ],
+      ]);
       fireEvent.click(screen.getByRole("button", { name: "Confirm move" }));
       await waitFor(() =>
         expect(trackMock).toHaveBeenCalledWith(
@@ -94,6 +110,54 @@ describe("TodayClient keyboard support", () => {
     } finally {
       window.history.replaceState(null, "", original);
     }
+  });
+
+  it("blocks suicide before any request, then clears the prompt on a valid move", () => {
+    render(
+      <LocaleProvider initialLocale="en">
+        <TodayClient
+          puzzle={{
+            ...puzzle,
+            stones: [
+              { x: 4, y: 5, color: "white" },
+              { x: 6, y: 5, color: "white" },
+              { x: 5, y: 4, color: "white" },
+              { x: 5, y: 6, color: "white" },
+            ],
+          }}
+        />
+      </LocaleProvider>,
+    );
+    const board = screen.getByRole("group");
+    fireEvent.keyDown(board, { key: "Enter" });
+    expect(screen.getByRole("alert")).toHaveTextContent("no liberties");
+    expect(screen.getByRole("button", { name: "Confirm move" })).toBeDisabled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(trackMock.mock.calls.map(([name]) => name)).not.toContain("puzzle_move_selected");
+    fireEvent.keyDown(board, { key: "ArrowRight" });
+    fireEvent.keyDown(board, { key: "ArrowRight" });
+    fireEvent.keyDown(board, { key: "Enter" });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm move" })).toBeEnabled();
+  });
+
+  it("keeps the selected coordinate on a rate limit and saves only after confirmation succeeds", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({}, { status: 429 }));
+    render(
+      <LocaleProvider initialLocale="en">
+        <TodayClient puzzle={puzzle} />
+      </LocaleProvider>,
+    );
+    fireEvent.keyDown(screen.getByRole("group"), { key: "Enter" });
+    const button = screen.getByRole("button", { name: "Confirm move" });
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Please wait");
+    expect(screen.getByRole("status")).toHaveTextContent("(5,5)");
+    expect(saveAttempt).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(saveAttempt).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(fetch).mock.calls[0][1]?.body).toBe(vi.mocked(fetch).mock.calls[1][1]?.body);
   });
 
   it("lets the board select a move with Enter and clears it with R", async () => {

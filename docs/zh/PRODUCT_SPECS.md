@@ -21,9 +21,9 @@ go-daily 使用集中的**查找表 (Lookup Table)** 来管理权限，而非分
 
 Stripe 状态为 `past_due` 时不会无限期保留 Pro。`lib/entitlements.ts` 只在 `current_period_end + 7 天`的宽限窗口内继续按 Pro 解析，而对 `past_due` 的订阅，webhook 在该字段写入的是「最后已付费的时刻」，即 Stripe 为这次未付的续费已经开启的周期的起点，所以宽限期是从续费扣款失败起 7 天（2026-11 之前写入的是该周期的结束时间，宽限期因此变成整个未付周期再加 7 天）；缺失或超过该窗口的 `past_due` 会回落到 Free（除非存在有效 `manual_grants`）。`/admin` 的 Operations Snapshot 会显示 `past_due` 宽限内与已过期数量，便于运营处理坏账。
 
-### 缓存策略 (Next.js 16)
+### 权益判定
 
-我们利用 `'use cache'` 指令和 `cacheTag`。当 Stripe Webhook 更新订阅时，我们会调用 `revalidateTag('entitlements:' + userId)`，确保 UI 即时反映新状态。
+`resolveViewerPlan` 先根据订阅状态和已付费截止时间判定套餐。未获得 Pro 时，再检查有效的手动授权。仅从结账页跳转回网站不会开通权益。
 
 ### 手动授予 Pro（`manual_grants` / `lib/entitlementsServer.ts`）
 
@@ -60,9 +60,10 @@ Stripe 状态为 `past_due` 时不会无限期保留 Pro。`lib/entitlements.ts`
 
 ## 3. 订阅管理 (`lib/stripe/`)
 
-- **结账**：使用 Stripe Adaptive Pricing，根据用户 IP 自动将 $4.9 USD 转换为相应的本地货币（如 日元/韩元）。
+- 月付或年付价格由服务端选择。`stripe_checkout_attempts` 按账号保留一条结账记录，避免多个标签页重复结账。约束见[数据库结构](DATABASE_SCHEMA.md)。
+- `STRIPE_TRIAL_DAYS` 默认为 3 天，设为 0 可关闭试用。已有订阅记录的账号即使取消过订阅，再次结账也没有额外试用期。
 - **幂等处理**：每个 Stripe 事件在处理前都会记录在 `stripe_events` 表中。如果事件被重复投递，系统将跳过处理。
-- **试用期**：所有 Pro 订阅强制执行 3 天试用，并要求预先提供支付方式，以最大化转化率。试用每个账号只有一次：已有 `subscriptions` 记录的账号（取消后记录仍在）再次结账时不再有试用，定价页也不再对它显示试用说明。2026-11 之前每次结账都会开始新的试用，所以在试用期内取消再重新订阅，就能一直免费使用 Pro。
+- 回调核对最新订阅、归属和价格。漏收通知时，每日对账可以补同步已完成的结账。响应和重试规则见[接口文档](API_REFERENCE.md)。
 
 ## 4. 题库集合与筛选 (`lib/puzzle/puzzleCollections.ts`)
 
@@ -95,7 +96,7 @@ Stripe 状态为 `past_due` 时不会无限期保留 Pro。`lib/entitlements.ts`
 
 ## 6. 学习闭环
 
-目标路径是 `onboarding → first puzzle → result → coach → review → next recommendation`：
+结果页支持试下应手、悔棋和对照正解。放大局部只改变显示范围，气、提子和打劫仍按全盘计算。试下只保留在当前页面，不计入作答记录、复习计划或教练额度。重试始终打开原题，教练在主动展开时才加载。
 
 | 步骤                | 用户应得到的反馈                                   | 系统依据                                                         |
 | ------------------- | -------------------------------------------------- | ---------------------------------------------------------------- |
@@ -123,21 +124,24 @@ Stripe 状态为 `past_due` 时不会无限期保留 Pro。`lib/entitlements.ts`
 Coach 请求的安全与成本控制由 `/api/coach`、`lib/promptGuard.ts`、`lib/coach/*`、`lib/rateLimit.ts` 和观测封装共同承担：
 
 - **Prompt 注入防线**：用户历史消息先通过 `guardUserMessage()`；检测包含 NFKC 归一化、常见 Cyrillic/Greek 同形字符折叠、零宽字符移除、紧凑字符串匹配与关键词密度检查。注入请求会在题目查询、配额写入和模型调用前被拒绝。
-- **请求与上下文预算**：Coach POST 请求体限制为 8 KB；历史消息最多保留最近 6 条，总字符预算 6,000，每条消息裁剪到 2,000 字符；上游模型输出 `max_tokens` 固定为 400，调用超时 25 秒。
+- 教练请求体上限为 8 KB，最多保留最近 6 条消息，总计 6,000 字符，每条最多 2,000 字符。`COACH_MAX_TOKENS` 默认为 2,000，由推理和可见回复共用。上游超时为 25 秒。
 - **配额与限流**：全局 IP 限流由 `createRateLimiter()` 负责，生产缺少 Upstash 时首次实际限流调用返回 503；访客另有设备日/月限额与 IP 日限额；登录用户通过数据库 RPC 原子检查并自增日/月配额，避免并发绕过。
-- **扣费时机与回滚**：用量在模型流式返回前先扣除，防止用户中止连接规避计数；上游构造或流式失败时会回滚本次用量。明显非法请求、promptGuard 拦截、题目不可用和配额不足不会调用模型。
+- 流式回复开始前预扣额度。调用失败或回复为空，且尚未交付任何可见文字时才会退回。已交付部分文字后断开连接仍计一次。
 - **成本观测**：服务端 PostHog 仅记录模型名、provider、耗时和 token 计数，不记录用户输入、AI 回复、棋谱全文或内部 ID。若 provider 未返回 token usage，会以 `usageAvailable=false` 标记。
 
 ## 8. Funnel 与事件
 
 PostHog 事件按 activation / retention / coach / conversion 四类维护，事件名与属性的单一事实源是 `lib/posthog/eventTypes.ts`。客户端只通过 `track()` 发送，服务端只通过 `captureServerEvent()` 发送；测试环境 mock 封装，不触发真实 PostHog 网络请求。
 
-| 分类       | 事件                                                                                                                | 低敏属性边界                                                                                    |
-| ---------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Activation | `onboarding_started`, `first_move_played`, `first_puzzle_completed`, `result_viewed`, `next_recommendation_clicked` | `locale`, `source`, `level`, `tag`, `difficulty`, `contentTier`, `result`, `recommendationType` |
-| Retention  | `review_page_viewed`, `review_item_opened`, `stats_page_viewed`, `review_recommendation_viewed`                     | `locale`, `source`, `plan`, `tag`, `difficulty`, `result`, `recommendationType`                 |
-| Coach      | `coach_opened`, `coach_prompt_clicked`, `coach_response_completed`, `coach_error_shown`, `coach_quota_state_seen`   | `locale`, `source`, `contentTier`, `result`, `promptKey`                                        |
-| Conversion | `pricing_viewed`, `checkout_click`, `upsell_viewed`, `upsell_cta_clicked`                                           | `locale`, `source`, `plan`, `interval`                                                          |
+| 分类       | 事件                                                                                                                | 低敏属性边界                                                                                             |
+| ---------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Activation | `onboarding_started`, `first_move_played`, `first_puzzle_completed`, `result_viewed`, `next_recommendation_clicked` | `locale`, `source`, `level`, `tag`, `difficulty`, `contentTier`, `result`, `recommendationType`          |
+| Practice   | `puzzle_started`, `puzzle_move_selected`, `puzzle_solved`, `solution_viewed`, `puzzle_study`                        | `locale`, `source`, `tag`, `difficulty`, `contentTier`, `entryChannel`, `durationMs`, `result`, `action` |
+| Retention  | `review_page_viewed`, `review_item_opened`, `stats_page_viewed`, `review_recommendation_viewed`                     | `locale`, `source`, `plan`, `tag`, `difficulty`, `result`, `recommendationType`                          |
+| Coach      | `coach_opened`, `coach_prompt_clicked`, `coach_response_completed`, `coach_error_shown`, `coach_quota_state_seen`   | `locale`, `source`, `contentTier`, `result`, `promptKey`                                                 |
+| Conversion | `pricing_viewed`, `checkout_click`, `upsell_viewed`, `upsell_cta_clicked`                                           | `locale`, `source`, `plan`, `interval`                                                                   |
+
+比较 `?via=youtube`、`?via=x`、`?via=reddit` 等明确标注来源的链接时，按前三个练习事件的 `entryChannel` 分组。每次打开题目只记录第一次合法选点。每种试下动作在一次结果页访问中只记一次。教练改为主动展开后，`coach_opened` 与旧版自动加载时的次数不可直接比较。
 
 隐私边界：事件属性不发送原始棋谱全文、用户自由输入文本、AI 对话原文、邮箱、用户 ID、Stripe customer/subscription ID、设备 ID、reveal token 或其他令牌。服务端 PostHog `distinctId` 在封装层做 SHA-256 派生后再发送，避免把内部用户 ID 或支付系统 ID 作为原文暴露给分析系统。`captureServerEvent()` 会在发送前检查敏感属性 key 与敏感字符串值；命中时阻断该事件并只记录低敏告警。
 

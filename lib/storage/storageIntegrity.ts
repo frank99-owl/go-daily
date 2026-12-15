@@ -60,8 +60,8 @@ function quarantineCorruptPayload(key: string, raw: string, reason: string): voi
   console.warn(`[storage] Recovered corrupt payload for ${key}: ${reason}`);
 }
 
-export function saveWithIntegrity<T>(key: string, records: T[]): void {
-  if (typeof window === "undefined") return;
+export function saveWithIntegrity<T>(key: string, records: T[]): boolean {
+  if (typeof window === "undefined") return false;
 
   const payload: IntegrityPayload<T> = {
     v: 1,
@@ -72,8 +72,9 @@ export function saveWithIntegrity<T>(key: string, records: T[]): void {
 
   try {
     window.localStorage.setItem(key, JSON.stringify(payload));
-  } catch (error) {
-    console.error("[storage] Failed to save integrity-wrapped payload:", error);
+    return true;
+  } catch {
+    return false;
   }
 }
 

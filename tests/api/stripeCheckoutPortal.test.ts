@@ -35,6 +35,7 @@ vi.mock("@/lib/stripe/server", () => ({
 
 import { POST as checkoutPOST } from "@/app/api/stripe/checkout/route";
 import { POST as portalPOST } from "@/app/api/stripe/portal/route";
+import { MemoryRateLimiter } from "@/lib/rateLimit";
 
 type QueryResult = { data?: unknown; error?: { message: string } | null };
 
@@ -121,6 +122,37 @@ describe("Stripe subscription API routes", () => {
     process.env.STRIPE_SECRET_KEY = "sk_test_123";
     process.env.STRIPE_PRO_MONTHLY_PRICE_ID = "price_monthly";
     process.env.STRIPE_PRO_YEARLY_PRICE_ID = "price_yearly";
+  });
+
+  it.each([
+    ["checkout", "ip", checkoutPOST],
+    ["checkout", "user", checkoutPOST],
+    ["portal", "ip", portalPOST],
+    ["portal", "user", portalPOST],
+  ] as const)("blocks %s when its %s limiter is unavailable", async (path, scope, handler) => {
+    const limit = vi.spyOn(MemoryRateLimiter.prototype, "isLimited");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      if (scope === "user") limit.mockReturnValueOnce(false);
+      limit.mockImplementationOnce(() => {
+        throw new Error("test outage");
+      });
+      const response = await handler(
+        postRequest({
+          path: "/api/stripe/" + path,
+          body: { interval: "monthly" },
+          forwardedFor: "192.0.2.9",
+        }),
+      );
+      expect(response.status).toBe(503);
+      expect(limit).toHaveBeenCalledTimes(scope === "user" ? 2 : 1);
+      expect(mocks.subscriptionQuery).not.toHaveBeenCalled();
+      expect(mocks.checkoutSessionCreate).not.toHaveBeenCalled();
+      expect(mocks.portalSessionCreate).not.toHaveBeenCalled();
+    } finally {
+      limit.mockRestore();
+      log.mockRestore();
+    }
   });
 
   describe("/api/stripe/checkout", () => {

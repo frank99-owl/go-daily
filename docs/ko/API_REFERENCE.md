@@ -70,6 +70,8 @@
 
 - 본문 **8 KB**, 동일 출처, IP 제한(`createRateLimiter`: **프로덕션**은 Upstash 필수, **개발**만 인메모리), `guardUserMessage`, `sanitizeInput`, `coachBasicEligibleIds.json` / `coachReadyIds.json` / `variationGroups.json` 및 `checkCoachEligibility` / `getCoachAccess` 런타임 검사, 할당량(Postgres RPC — DATABASE 문서 참고). 게스트 기기별 행은 `service_role`만. **게스트 IP 일일 상한**(`checkIpLimit`, `GUEST_IP_DAILY_LIMIT`, 현재 IP당 UTC 일 **20**회)은 Upstash 설정 시 Redis, 아니면 `guestCoachUsage.ts` 인메모리 `Map`.
 
+코치와 정답 판정에 같은 착수 규칙을 적용합니다. 둘 수 없는 곳에 둔 경우 `400`을 반환하며 코치 이용 횟수를 차감하거나 모델을 호출하지 않습니다.
+
 ### `GET /api/coach`
 
 현재 호출자의 코치 사용량 요약.
@@ -103,6 +105,10 @@
 
 ## 2. 퍼즐 API
 
+### `GET /{locale}/puzzles/{id}/preview.png`
+
+필요할 때 처음 모양과 영어 문제 문구를 담은 1200 × 630 PNG를 만듭니다. 제목, 설명, 대체 텍스트는 페이지 언어를 따릅니다. 이미지에는 정답이나 풀이 기록, 계정 정보가 없습니다. 존재하지 않는 문제는 `404`를 반환합니다.
+
 ### `POST /api/puzzle/attempt` (`app/api/puzzle/attempt/route.ts`)
 
 퍼즐 정답에 대해 사용자의 수를 검증합니다.
@@ -126,13 +132,13 @@
 ```json
 {
   "puzzleId": "string",
-  "userMove": { "x": 0, "y": 0 },
+  "userMove": { "x": 4, "y": 4 },
   "correct": true,
-  "revealToken": "string" // 해답 열람용 단기 토큰
+  "revealToken": "string"
 }
 ```
 
-**가드**: 동일 출처 확인, IP + 퍼즐별 요청 속도 제한, 수 범위 유효성 검증.
+바둑판 왼쪽 위는 (1,1)입니다. 동일 출처를 확인하고 IP와 문제별로 요청 횟수를 제한합니다. 판 밖, 이미 돌이 놓인 곳, 자살수에는 `400`을 반환합니다. 서명된 토큰은 해당 문제와 착수에 연결되며 10분간 유효합니다.
 
 ### `POST /api/puzzle/reveal` (`app/api/puzzle/reveal/route.ts`)
 
@@ -149,7 +155,7 @@
 }
 ```
 
-**응답** (`200`): `correct`, `solutionNote`, `solutionSequence`를 포함한 퍼즐 전체 해답.
+응답에는 `correct`, `solutionNote`와 선택 항목인 `solutionSequence`가 포함됩니다. 코치가 지원되는 문제에서 서명된 오답이 승인된 변화도와 일치할 때만 `reply`를 반환합니다. `from`은 제출한 수이고 `move`는 상대의 첫 응수입니다. 착수 정보가 없는 이전 토큰으로도 정답을 볼 수 있습니다. 다른 변화도와 주석은 전송하지 않습니다.
 
 ### `POST /api/puzzle/random` (`app/api/puzzle/random/route.ts`)
 
@@ -198,6 +204,8 @@ Pro 구독을 위한 Stripe Checkout 세션을 생성합니다.
 
 **응답** (`200`): `{ "url": "https://checkout.stripe.com/..." }`
 
+서버가 가격을 선택하고 가격이 같은 미완료 세션을 재사용합니다. 기존 구독에서 청구가 가능하면 `409 already_subscribed`, 결제 확인 중이면 `409 checkout_pending`을 반환합니다. 요청 제한 서비스 장애 시 결제와 청구 관리 모두 `503`을 반환합니다.
+
 ### `POST /api/stripe/portal` (`portal/route.ts`)
 
 구독 관리를 위한 Stripe Customer Portal 세션을 생성합니다.
@@ -208,18 +216,15 @@ Pro 구독을 위한 Stripe Checkout 세션을 생성합니다.
 
 ### `POST /api/stripe/webhook` (`webhook/route.ts`)
 
-Stripe 웹훅 수신기입니다. `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed` 이벤트를 처리합니다.
+원본 요청 본문으로 Stripe 서명을 검증합니다. 길이 헤더가 없어도 최대 1,000,000바이트만 허용합니다. 처리 전 `stripe_events`에 등록합니다. 처리가 끝난 중복 이벤트는 `200`, 동시 처리 중이면 `503`을 반환합니다.
 
-**인증**: Stripe 서명 검증 (사용자 세션 불필요).
+`checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`
 
-**동작**:
+Stripe에서 현재 구독을 조회하고 소유자와 가격을 확인한 뒤 Pro를 부여합니다. 실결제액이 양수인 `invoice.paid`로 최초 결제일을 기록할 수 있습니다. `invoice.payment_failed`는 Stripe 상태를 유지합니다. 처리 후 이메일 수신 거부 설정에 따라 알림을 보냅니다.
 
-- `stripe_events` 테이블을 통한 멱등성 보장 (처리 전 이벤트 선점).
-- `subscriptions` 테이블에 구독 상태를 업서트. 항상 그 시점에 Stripe에 있는 구독(`subscriptions.retrieve`)을 사용하며 이벤트에 담긴 스냅샷은 쓰지 않는다. Stripe는 이벤트 순서를 보장하지 않고 실패한 이벤트를 며칠 동안 재시도하므로, 늦게 도착한 `customer.subscription.updated`가 해지된 구독을 `active`로 되돌리는 것을 막기 위해서다. 조회에 실패하면 500을 반환하고 Stripe가 재시도한다.
-- `invoice.payment_failed`는 Stripe가 보고한 상태를 그대로 저장하며 `past_due`를 강제하지 않는다.
-- `checkout.session.completed` 이후 Pro 활성화 / 체험 시작 서비스 메일을 발송합니다.
-- `invoice.payment_failed` 발생 시 결제 실패 이메일 발송.
-- `Content-Length > 1 MB`인 요청은 본문 읽기 전에 HTTP 413으로 거부됩니다.
+### `GET /api/cron/stripe-reconcile`
+
+Vercel이 매일 03:00 UTC에 인증 후 실행합니다. 구독과 결제 세션을 각각 최대 40건 확인합니다. 누락된 결제를 반영하고 완료 처리했거나 만료된 예약을 정리합니다. 성공 시 `synced`, `cleared`, `failed`를 반환합니다. 미인증은 `401`, 부분 또는 전체 실패는 `503`입니다. 이용 권한이 바뀔 수 있어 상태 확인 용도로 호출하지 않습니다.
 
 ---
 
@@ -411,7 +416,7 @@ Stripe 구독 상태와 `manual_grants`로 실효 플랜을 해석한 뒤, 로�
 
 `MemoryRateLimiter`는 키 상한 50,000개, 초과 시 가장 먼저 들어온 키를 제거하고 주기적으로 유휴 키를 정리합니다. 기본값: 키당 60초 윈도우에 10회(`RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX`로 재정의 가능).
 
-각 라우트는 고유한 키 네임스페이스(`${ip}:puzzle-attempt`, `${ip}:training-level`, `${ip}:auth-device`, `coach-get:${ip}` 등)를 사용하여 서로 한도를 공유하지 않습니다. 속도 제한은 Supabase 세션 조회**보다 먼저** 실행되므로 미인증 요청 폭주는 DB에 도달하기 전에 차단됩니다.
+채점과 해답 조회는 각각 Redis 스크립트를 한 번 실행합니다. IP를 먼저 확인한 뒤 IP와 문제 조합을 확인합니다. IP 제한에 걸리면 문제별 횟수는 변하지 않습니다. 각 경로의 한도는 독립적이며 메모리에서도 같은 순서를 따릅니다. 오류 로그에서 원래 키와 서비스 오류 세부 정보를 제외합니다.
 
 이 키들의 `${ip}`는 `getClientIP`(`lib/clientIp.ts`)가 반환하는 방문자 주소입니다. 프로덕션 경로는 방문자 → Cloudflare → Vercel이며, Vercel은 `x-forwarded-for`를 자신에게 연결한 주소로 덮어쓰므로 프록시 뒤에서는 이 헤더가 Cloudflare 엣지를 가리킵니다. 따라서 `getClientIP`는 연결 주소가 Cloudflare가 공개한 대역 안에 있을 때에만 `CF-Connecting-IP`를 반환합니다. Vercel로 직접 보낸 요청은 이 헤더에 무엇을 넣든 자신의 연결 주소로 처리됩니다. 2026-11 이전에는 속도 제한이 엣지 주소를 키로 사용해, 같은 엣지 뒤의 방문자들이 하나의 버킷을 공유하고 한 클라이언트의 요청은 여러 버킷으로 흩어졌습니다.
 

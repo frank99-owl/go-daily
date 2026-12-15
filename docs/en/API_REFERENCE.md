@@ -76,6 +76,8 @@ Counters are incremented **before** streaming begins, so aborted connections sti
 - Usage quota enforcement (per-user daily + monthly counters; Postgres RPC increments — see Database Schema)
 - Guest usage persisted in Supabase `guest_coach_usage` via `service_role`; **per-IP daily** guest caps (`checkIpLimit`, `GUEST_IP_DAILY_LIMIT` — currently 20/IP/UTC day) use **Upstash** when `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` are set, otherwise an in-process `Map` in `guestCoachUsage.ts`.
 
+Coach requests use the same move rules as puzzle submissions. An illegal move returns `400` before charging the coach quota or calling the model.
+
 ### `GET /api/coach`
 
 Retrieve coach usage summary for the current caller.
@@ -111,6 +113,10 @@ For logged-in users, `usage` may be `null` when coach entitlements resolve to un
 
 ## 2. Puzzle API
 
+### `GET /{locale}/puzzles/{id}/preview.png`
+
+An on-demand 1200 × 630 PNG shows the starting board with an English caption. Page titles, descriptions and image alternatives follow the locale. The image contains no solution, attempt or account data. Unknown puzzles return `404`.
+
 ### `POST /api/puzzle/attempt` (`app/api/puzzle/attempt/route.ts`)
 
 Validate a user's move against the puzzle solution.
@@ -134,13 +140,13 @@ Validate a user's move against the puzzle solution.
 ```json
 {
   "puzzleId": "string",
-  "userMove": { "x": 0, "y": 0 },
+  "userMove": { "x": 4, "y": 4 },
   "correct": true,
-  "revealToken": "string" // short-lived token for viewing the solution
+  "revealToken": "string"
 }
 ```
 
-**Guards**: Same-origin check, IP + per-puzzle rate limiting, move bounds validation.
+Coordinates start at (1,1) in the top left. The route checks the origin and applies IP and puzzle rate limits. It rejects occupied, out-of-bounds and suicidal moves with `400`. The signed token binds the puzzle and the move for ten minutes.
 
 ### `POST /api/puzzle/reveal` (`app/api/puzzle/reveal/route.ts`)
 
@@ -157,7 +163,7 @@ Reveal the full solution for a puzzle using a valid reveal token.
 }
 ```
 
-**Response** (`200`): Full puzzle solution including `correct`, `solutionNote`, and `solutionSequence`.
+The response contains `correct`, `solutionNote` and an optional `solutionSequence`. An exact match between the signed mistake and an approved branch on a full-coach puzzle also returns `reply` with the submitted point in `from` and the first opponent stone in `move`. Older tokens without a move still unlock the solution. The route omits the other branches and their notes.
 
 ### `POST /api/puzzle/random` (`app/api/puzzle/random/route.ts`)
 
@@ -206,6 +212,8 @@ Create a Stripe Checkout session for Pro subscription.
 
 **Response** (`200`): `{ "url": "https://checkout.stripe.com/..." }`
 
+The server selects the price and reuses a matching open session. A subscription that may still collect payment returns `409 already_subscribed`. A checkout still being confirmed returns `409 checkout_pending`. A limiter outage blocks both Checkout and the billing portal with `503`.
+
 ### `POST /api/stripe/portal` (`portal/route.ts`)
 
 Create a Stripe Customer Portal session for managing subscription.
@@ -216,18 +224,15 @@ Create a Stripe Customer Portal session for managing subscription.
 
 ### `POST /api/stripe/webhook` (`webhook/route.ts`)
 
-Stripe webhook receiver. Handles `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, and `invoice.payment_failed` events.
+Verify the Stripe signature on the raw body, capped at 1,000,000 bytes even without a length header. Claim the event in `stripe_events` before processing. Completed duplicates return `200`. A concurrent claim returns `503`.
 
-**Auth**: Stripe signature verification (no user session).
+`checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`
 
-**Behavior**:
+Read the current subscription from Stripe and check account ownership and price before granting Pro. A positive `invoice.paid` can establish the first paid date. `invoice.payment_failed` preserves Stripe’s status. Email notices follow successful processing and respect opt-outs.
 
-- Idempotency via `stripe_events` table (claims event before processing).
-- Upserts subscription state into `subscriptions` table, always from the subscription as Stripe has it at that moment (`subscriptions.retrieve`), never from the snapshot inside the event: Stripe does not deliver events in order and retries a failed one for days, so a late `customer.subscription.updated` could otherwise write a cancelled subscription back to `active`. If the fetch fails the handler answers 500 and Stripe retries.
-- `invoice.payment_failed` stores the status Stripe reports; it does not force `past_due`.
-- Sends a Pro activation / trial-started service email after `checkout.session.completed`.
-- Sends payment-failed email on `invoice.payment_failed`.
-- Requests with `Content-Length > 1 MB` are rejected with HTTP 413 before reading the body.
+### `GET /api/cron/stripe-reconcile`
+
+Vercel calls this authenticated job daily at 03:00 UTC. It checks up to 40 subscriptions and 40 checkout sessions, recovers missed completions and clears resolved or expired reservations. It returns `synced`, `cleared` and `failed` on success. Unauthorized calls return `401`. Partial or total failure returns `503`. The job can change access and must never be used as a health probe.
 
 ---
 
@@ -419,7 +424,7 @@ Write endpoints use `createRateLimiter()`, which behaves as follows:
 
 `MemoryRateLimiter` caps tracked keys at 50,000; when over cap it deletes the oldest key by insertion order, and a periodic sweep drops idle keys. Default window: 10 requests per 60-second window per key (override via `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX`).
 
-Each route namespaces its own key (`${ip}:puzzle-attempt`, `${ip}:training-level`, `${ip}:auth-device`, `coach-get:${ip}`, …) so routes never share a budget. Limiters run **before** the Supabase session lookup, so an unauthenticated flood is turned away rather than proxied into the database.
+The attempt and reveal routes each run one Redis script. It checks the IP first, then the IP and puzzle pair. A blocked IP leaves the puzzle counter untouched. Each route has its own budget. The memory limiter checks in the same order. Limiter failures omit raw keys and provider errors from logs.
 
 The `${ip}` in those keys is the visitor's address from `getClientIP` (`lib/clientIp.ts`). Production is visitor → Cloudflare → Vercel, and Vercel overwrites `x-forwarded-for` with the address that connected to it, so behind the proxy that header names a Cloudflare edge. `getClientIP` therefore returns `CF-Connecting-IP` when — and only when — the connecting address is inside Cloudflare's published ranges; a request sent straight to Vercel keeps its own connecting address, whatever it puts in that header. Until 2026-11 the limiters keyed on the edge address: visitors behind one edge shared a bucket, and one client's requests were spread over several.
 

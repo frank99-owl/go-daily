@@ -56,13 +56,9 @@ export async function POST(request: Request) {
 
   // Rate limit: 10 requests per minute per IP (payment abuse prevention)
   const ip = getClientIP(request);
-  const ipLimit = await checkRateLimit(
-    rateLimiter,
-    `checkout:${ip}`,
-    "[stripe/checkout]",
-    undefined,
-    false,
-  );
+  const ipLimit = await checkRateLimit(rateLimiter, `checkout:${ip}`, "[stripe/checkout]", {
+    failOpen: false,
+  });
   if (ipLimit) return ipLimit;
 
   const supabase = await createServerSupabase();
@@ -78,8 +74,7 @@ export async function POST(request: Request) {
     rateLimiter,
     `checkout:user:${user.id}`,
     "[stripe/checkout]",
-    undefined,
-    false,
+    { failOpen: false },
   );
   if (userLimit) return userLimit;
 

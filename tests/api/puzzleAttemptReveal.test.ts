@@ -113,6 +113,24 @@ describe("/api/puzzle/attempt and /api/puzzle/reveal", () => {
     });
   });
 
+  it("rejects suicide without issuing a proof of play", async () => {
+    getPuzzleMock.mockResolvedValueOnce({
+      ...puzzle,
+      stones: [
+        { x: 1, y: 2, color: "black" },
+        { x: 2, y: 1, color: "black" },
+      ],
+    });
+    const response = await attemptPOST(
+      request("/api/puzzle/attempt", {
+        puzzleId: puzzle.id,
+        userMove: { x: 1, y: 1 },
+      }),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).not.toHaveProperty("revealToken");
+  });
+
   it("returns the current puzzle solution for a valid reveal token", async () => {
     const token = createRevealToken({ puzzleId: "api-001" });
 

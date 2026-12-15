@@ -91,11 +91,11 @@
 
 ## 3. 数据流：练习记录的生命周期
 
-1.  **触发**：用户在棋盘 (`GoBoard.tsx`) 上落子并解题。
-2.  **本地写入**：`saveAttempt` 写入 LocalStorage 以获得即时反馈。
-3.  **入队**：如果已登录，练习记录被推入 IndexedDB 队列。
-4.  **同步**：`syncStorage` 尝试批量插入 Supabase 的 `attempts` 表。
-5.  **权益更新**：同步成功后触发用户连胜 (Streak) 和 SRS 排期的重新计算。
+1. 在 `PuzzleBoard` 选点，确认后才向 `/api/puzzle/attempt` 提交。棋盘、判题和教练统一使用 `lib/board/position.ts` 的 `checkMove`。
+2. 服务端为合法落子判题并签发绑定题号和坐标的十分钟凭证。`/api/puzzle/reveal` 验签后返回正解。命中审核通过的错招时可附带第一手应对。
+3. 答题记录优先保存在本地。存储受限时，游客可在刷新前用内存中的记录复盘。导出备份不含临时凭证。
+4. 已登录用户通过 `syncStorage` 将记录写入 IndexedDB 队列，再同步至 Supabase。同步数据不含临时凭证，去重键仍为 `puzzleId-solvedAtMs`。
+5. `ResultBoard` 在内存里保存试下和正解演示。悔棋、对照不改变原答题记录和复习安排。需要时才加载教练。
 
 ## 4. 法律与合规域 (Legal & Compliance)
 
@@ -109,7 +109,7 @@
 
 ## 5. 安全与基础设施
 
-- **行级安全 (RLS)**：所有 Postgres 表都强制执行 `auth.uid() = user_id` 策略，从数据库层面杜绝数据泄露。
+- RLS 按归属限制用户数据。客户端无权访问 `stripe_checkout_attempts`、`stripe_events`、`guest_coach_usage` 等内部表。列检查之外还需单独核对权限和策略。
 - **隐私脱敏**：AI 对话不会发送到分析平台。PostHog 只接收白名单属性的显式事件；客户端错误报告在 `/api/report-error` 写入日志前由 `lib/redact.ts` 脱敏。
 - **Unicode 规范化**：提示词防护会在模式匹配前进行 NFKC 规范化，并折叠常见 Cyrillic/Greek 同形字符。
 - **路由层安全**：`proxy.ts` 刷新 Supabase 会话 Cookie，并守卫带语言前缀的**页面**（如 `/account`、`/login`）。`/api/*` 不在 proxy 的 matcher 内，Stripe、教练、管理与题目等路由自行校验会话、令牌或签名。

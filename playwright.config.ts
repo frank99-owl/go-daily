@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { defineConfig, devices } from "@playwright/test";
 
 /**
@@ -10,8 +12,8 @@ import { defineConfig, devices } from "@playwright/test";
  * No real credentials are required, but placeholders are: `proxy.ts` tolerates
  * missing Supabase env (it short-circuits to anonymous), while the page-level
  * `createClient()` throws on it, so /today and /result would render their error
- * boundary instead of a board. The values below only have to exist — a
- * signed-out visitor carries no auth cookie, so nothing is ever dialled.
+ * boundary instead of a board. Signed-out tests use a loopback Supabase
+ * address. Coach usage is intercepted in the browser when needed.
  *
  * Every spec here covers the signed-out visitor. Flows behind a session
  * (device registration, coach quota, Stripe checkout and its webhook) need
@@ -19,6 +21,7 @@ import { defineConfig, devices } from "@playwright/test";
  * silently skipped.
  */
 const PORT = Number(process.env.E2E_PORT ?? 3100);
+const limiterUrl = `http://127.0.0.1:${PORT + 1}`;
 const baseURL = process.env.E2E_BASE_URL ?? `http://127.0.0.1:${PORT}`;
 
 export default defineConfig({
@@ -35,18 +38,33 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: process.env.E2E_BASE_URL
     ? undefined
-    : {
-        command: `npx next start --port ${PORT}`,
-        url: baseURL,
-        // Never reuse: a server started by hand inherits .env.local and its
-        // real Supabase keys, which makes a local run pass where CI fails.
-        reuseExistingServer: false,
-        timeout: 120_000,
-        env: {
-          // Placeholders. These only have to exist, not resolve — see above.
-          DEEPSEEK_API_KEY: "e2e-placeholder-not-called",
-          NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321",
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: "e2e-placeholder-not-called",
+    : [
+        {
+          command: `node e2e/limiter-fixture.mjs ${PORT + 1}`,
+          url: limiterUrl,
+          reuseExistingServer: false,
         },
-      },
+        {
+          command: `npx next start --hostname 127.0.0.1 --port ${PORT}`,
+          url: baseURL,
+          // Never reuse: a server started by hand inherits .env.local and its
+          // real Supabase keys, which makes a local run pass where CI fails.
+          reuseExistingServer: false,
+          timeout: 120_000,
+          env: {
+            // Placeholders. These only have to exist, not resolve — see above.
+            DEEPSEEK_API_KEY: "e2e-placeholder-not-called",
+            NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321",
+            NEXT_PUBLIC_SUPABASE_ANON_KEY: "e2e-placeholder-not-called",
+            SUPABASE_SERVICE_ROLE_KEY: "e2e-placeholder-not-called",
+            // Production still enforces rate limiting. Only the loopback test
+            // process receives a local Redis REST fixture and a fresh signing key.
+            UPSTASH_REDIS_REST_URL: limiterUrl,
+            UPSTASH_REDIS_REST_TOKEN: "e2e-loopback-only",
+            PUZZLE_REVEAL_SECRET: randomUUID(),
+            NEXT_PUBLIC_POSTHOG_KEY: "",
+            POSTHOG_API_KEY: "",
+          },
+        },
+      ],
 });

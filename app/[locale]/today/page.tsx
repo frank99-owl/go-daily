@@ -86,7 +86,13 @@ export default async function TodayPage({ params }: { params: Promise<{ locale: 
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(jsonLd) }}
       />
-      <TodayClient puzzle={puzzle} metaLabel={today} dailyLevel={level} showRandomAction />
+      <TodayClient
+        key={puzzle.id}
+        puzzle={puzzle}
+        metaLabel={today}
+        dailyLevel={level}
+        showRandomAction
+      />
     </div>
   );
 }

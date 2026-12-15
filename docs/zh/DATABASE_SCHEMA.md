@@ -197,19 +197,36 @@ Stripe 订阅状态。仅由 Webhook 处理器写入。
 
 ---
 
+### 10. `stripe_checkout_attempts`
+
+每个账号最多保留一条结账记录，供不同标签页和服务实例共同使用。价格相同可复用未完成的会话。切换价格前先关闭旧会话。会话完成并核对或过期后可清理。表中不保存结账链接。
+
+| 字段         | 类型          | 用途                                                    |
+| ------------ | ------------- | ------------------------------------------------------- |
+| `user_id`    | `uuid`        | 主键，关联 `auth.users(id)`。记录存在时限制删除账号。   |
+| `attempt_id` | `uuid`        | 自动生成的 UUID，用于标识本次结账和构造 Stripe 幂等键。 |
+| `price_id`   | `text`        | 服务端选择的订阅价格。                                  |
+| `session_id` | `text`        | 唯一的会话 ID，初始为空。                               |
+| `created_at` | `timestamptz` | 创建时间，默认值为 `now()`。                            |
+
+表启用 RLS。应用仅通过 `service_role` 访问。迁移 `0012_stripe_checkout_attempts.sql` 撤销了 `public`、`anon` 和 `authenticated` 的权限。
+
+---
+
 ## RLS 策略总览
 
-| 表                  | 策略名                       | 访问权限                                |
-| ------------------- | ---------------------------- | --------------------------------------- |
-| `profiles`          | `own profile`                | 完整 CRUD（仅限自己的行）               |
-| `attempts`          | `own attempts select/insert` | SELECT + INSERT（仅限自己的行，仅追加） |
-| `coach_usage`       | `own usage select`           | 仅 SELECT（写入通过 service_role）      |
-| `subscriptions`     | `own subs select`            | 仅 SELECT（写入通过 service_role）      |
-| `srs_cards`         | `own srs`                    | 完整 CRUD（仅限自己的行）               |
-| `stripe_events`     | `no public stripe events`    | 无公开访问（仅 service_role）           |
-| `user_devices`      | `own devices select`         | 仅 SELECT（写入通过 service_role）      |
-| `guest_coach_usage` | （无）                       | 客户端不可访问（仅 service_role）       |
-| `manual_grants`     | （无）                       | 客户端不可访问（仅 service_role）       |
+| 表                         | 策略名                       | 访问权限                                |
+| -------------------------- | ---------------------------- | --------------------------------------- |
+| `profiles`                 | `own profile`                | 完整 CRUD（仅限自己的行）               |
+| `attempts`                 | `own attempts select/insert` | SELECT + INSERT（仅限自己的行，仅追加） |
+| `coach_usage`              | `own usage select`           | 仅 SELECT（写入通过 service_role）      |
+| `subscriptions`            | `own subs select`            | 仅 SELECT（写入通过 service_role）      |
+| `srs_cards`                | `own srs`                    | 完整 CRUD（仅限自己的行）               |
+| `stripe_events`            | `no public stripe events`    | 无公开访问（仅 service_role）           |
+| `user_devices`             | `own devices select`         | 仅 SELECT（写入通过 service_role）      |
+| `guest_coach_usage`        | （无）                       | 客户端不可访问（仅 service_role）       |
+| `manual_grants`            | （无）                       | 客户端不可访问（仅 service_role）       |
+| `stripe_checkout_attempts` | （无）                       | 客户端不可访问（仅 service_role）       |
 
 ---
 

@@ -68,6 +68,27 @@ describe("exportData", () => {
     );
   });
 
+  it("omits short-lived proofs from backups and discards them from older imports", () => {
+    const attempt = {
+      puzzleId: "p1",
+      date: "2026-04-21",
+      userMove: { x: 4, y: 4 },
+      correct: true,
+      solvedAtMs: 123,
+    };
+    const local = { ...attempt, revealToken: "local-test-proof" };
+    replaceAttempts([local]);
+    expect(exportUserData()?.data.attempts).toEqual([attempt]);
+    expect(loadAttempts()).toEqual([local]);
+    const backup = JSON.stringify({
+      version: 1,
+      app: "go-daily",
+      data: { attempts: [{ ...local, solvedAtMs: 222 }] },
+    });
+    expect(importUserData(backup)).toMatchObject({ ok: true, count: 1 });
+    expect(loadAttempts()).toEqual([local, { ...attempt, solvedAtMs: 222 }]);
+  });
+
   it("exports the current attempt history", () => {
     replaceAttempts([
       {
