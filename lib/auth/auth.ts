@@ -115,9 +115,28 @@ export async function signInWithEmail(
   }
 }
 
-export async function signOut(): Promise<void> {
-  const supabase = createClient();
-  await supabase.auth.signOut();
+export async function signOut(scope: "global" | "local" = "global"): Promise<void> {
+  const { error } = await createClient().auth.signOut({ scope });
+  if (error) throw error;
+}
+
+/** Keep the current view usable when Supabase cannot complete sign-out. */
+export function useSignOut() {
+  const [state, setState] = useState<"idle" | "pending" | "failed">("idle");
+
+  const attemptSignOut = async () => {
+    setState("pending");
+    try {
+      await signOut();
+      setState("idle");
+      return true;
+    } catch {
+      setState("failed");
+      return false;
+    }
+  };
+
+  return { attemptSignOut, signingOut: state === "pending", signOutFailed: state === "failed" };
 }
 
 /**
@@ -136,11 +155,16 @@ export async function deleteAccount(): Promise<{ ok: true } | { ok: false; error
       const body = await safeJson(res);
       return { ok: false, error: body?.error ?? `http_${res.status}` };
     }
-    await signOut();
-    return { ok: true };
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
+
+  // Deletion already committed. Local cleanup is best effort and must
+  // never prompt the user to repeat the deletion.
+  await signOut("local").catch(() => {
+    console.warn("[auth] local sign-out after account deletion failed");
+  });
+  return { ok: true };
 }
 
 async function safeJson(res: Response): Promise<{ error?: string } | null> {

@@ -1,16 +1,22 @@
-import { render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { usePathname } from "next/navigation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ClientInit } from "@/components/ClientInit";
-import { signOut, useCurrentUser } from "@/lib/auth/auth";
+import { useCurrentUser } from "@/lib/auth/auth";
 import { registerDevice } from "@/lib/auth/deviceRegistry";
 import { initGlobalErrorHandlers } from "@/lib/errorReporting";
 import { LocaleProvider } from "@/lib/i18n/i18n";
 import { createSyncStorage, flushSyncQueue } from "@/lib/storage/syncStorage";
 
-vi.mock("@/lib/auth/auth", () => ({
+vi.mock("next/navigation", () => ({ usePathname: vi.fn() }));
+const signOutMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/supabase/client", () => ({
+  createClient: () => ({ auth: { signOut: signOutMock } }),
+}));
+vi.mock("@/lib/auth/auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth/auth")>()),
   useCurrentUser: vi.fn(),
-  signOut: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/deviceRegistry", () => ({
@@ -31,13 +37,31 @@ vi.mock("@/lib/storage/syncStorage", () => ({
 describe("ClientInit", () => {
   let originalServiceWorker: ServiceWorkerContainer | undefined;
 
-  function renderClientInit() {
-    return render(
+  function clientInit() {
+    return (
       <LocaleProvider initialLocale="zh">
         <ClientInit />
-      </LocaleProvider>,
+      </LocaleProvider>
     );
   }
+
+  function renderClientInit() {
+    return render(clientInit());
+  }
+
+  function signedIn(id = "user-1") {
+    vi.mocked(useCurrentUser).mockReturnValue({
+      user: { id } as ReturnType<typeof useCurrentUser>["user"],
+      loading: false,
+      error: null,
+    });
+  }
+
+  const blocked = {
+    access: "block-free-device-limit" as const,
+    deviceId: "new-device",
+    existingDeviceCount: 3,
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -48,7 +72,8 @@ describe("ClientInit", () => {
       deviceId: "device-1",
       existingDeviceCount: 1,
     });
-    vi.mocked(signOut).mockResolvedValue(undefined);
+    vi.mocked(usePathname).mockReturnValue("/zh/today");
+    signOutMock.mockReset().mockResolvedValue({ error: null });
     vi.mocked(useCurrentUser).mockReturnValue({ user: null, loading: false, error: null });
     originalServiceWorker = navigator.serviceWorker;
   });
@@ -170,7 +195,115 @@ describe("ClientInit", () => {
 
     const { findByText } = renderClientInit();
 
-    expect(await findByText("这个免费账号已经在另一台设备上使用中")).toBeInTheDocument();
+    expect(await findByText("已达到设备数量上限")).toBeInTheDocument();
+    expect(createSyncStorage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a pending registration through Strict Mode replay and a refreshed user object", async () => {
+    signedIn();
+    const worker = new EventTarget();
+    Object.defineProperty(navigator, "serviceWorker", { value: worker, configurable: true });
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof registerDevice>>>();
+    vi.mocked(registerDevice).mockReturnValueOnce(pending.promise);
+    const { rerender } = render(clientInit(), { reactStrictMode: true });
+    window.dispatchEvent(new Event("online"));
+    worker.dispatchEvent(
+      new MessageEvent("message", { data: { type: "go-daily.flush-sync-queue" } }),
+    );
+    signedIn();
+    rerender(clientInit());
+    await act(async () => pending.resolve(blocked));
+    expect(await screen.findByRole("dialog")).toHaveAccessibleName("已达到设备数量上限");
+    expect(registerDevice).toHaveBeenCalledOnce();
+    expect(createSyncStorage).not.toHaveBeenCalled();
+    expect(flushSyncQueue).not.toHaveBeenCalled();
+  });
+
+  it("syncs exactly once after an allowed Strict Mode registration", async () => {
+    signedIn();
+    render(clientInit(), { reactStrictMode: true });
+    await waitFor(() => expect(sync).toHaveBeenCalledOnce());
+    expect(registerDevice).toHaveBeenCalledOnce();
+  });
+
+  it("registers again after sign-out even when the same user returns", async () => {
+    signedIn();
+    vi.mocked(registerDevice).mockResolvedValueOnce(blocked);
+    const { rerender } = renderClientInit();
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    vi.mocked(useCurrentUser).mockReturnValue({ user: null, loading: false, error: null });
+    rerender(clientInit());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    signedIn();
+    rerender(clientInit());
+    await waitFor(() => expect(sync).toHaveBeenCalledOnce());
+    expect(registerDevice).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("retains best-effort initial sync on a registration outage", async () => {
+    signedIn();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      vi.mocked(registerDevice).mockRejectedValueOnce(new Error("offline"));
+      renderClientInit();
+      await waitFor(() => expect(sync).toHaveBeenCalledOnce());
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("ignores a previous account's late registration", async () => {
+    signedIn();
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof registerDevice>>>();
+    vi.mocked(registerDevice).mockReturnValueOnce(pending.promise);
+    const { rerender } = renderClientInit();
+    signedIn("user-2");
+    rerender(clientInit());
+    await waitFor(() => expect(createSyncStorage).toHaveBeenCalledWith("user-2"));
+    await act(async () => pending.resolve(blocked));
+    expect(registerDevice).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(createSyncStorage).toHaveBeenCalledOnce();
+  });
+
+  it.each(["/zh/pricing", "/zh/account"])(
+    "allows %s without lifting the device block elsewhere",
+    async (path) => {
+      signedIn();
+      vi.mocked(registerDevice).mockResolvedValueOnce(blocked);
+      const { rerender } = renderClientInit();
+      const link = await screen.findByRole("link", { name: "查看套餐" });
+      expect(link).toHaveAttribute("href", "/zh/pricing");
+      expect(screen.getByRole("dialog")).not.toHaveTextContent("免费");
+      expect(screen.getByRole("dialog")).not.toHaveTextContent("升级到 Pro");
+      vi.mocked(usePathname).mockReturnValue(path);
+      rerender(clientInit());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+      vi.mocked(usePathname).mockReturnValue(path + "/other");
+      rerender(clientInit());
+      expect(await screen.findByRole("dialog")).toBeInTheDocument();
+      expect(registerDevice).toHaveBeenCalledOnce();
+      expect(createSyncStorage).not.toHaveBeenCalled();
+      expect(flushSyncQueue).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the block and enables retry if sign-out fails", async () => {
+    signedIn();
+    vi.mocked(registerDevice).mockResolvedValueOnce(blocked);
+    signOutMock.mockRejectedValueOnce(new Error("offline"));
+    renderClientInit();
+    const button = await screen.findByRole("button", { name: "退出登录并继续游客模式" });
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(await screen.findByRole("alert")).toHaveTextContent("退出登录失败，请重试。");
+    expect(button).toBeEnabled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(createSyncStorage).not.toHaveBeenCalled();
   });
 });

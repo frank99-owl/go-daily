@@ -3,43 +3,34 @@
 import { motion, useScroll, useTransform } from "framer-motion";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useRef, useSyncExternalStore } from "react";
 
-import { useCurrentUser } from "@/lib/auth/auth";
+import { HistoryReadyContext } from "@/components/ClientInit";
 import { useLocale } from "@/lib/i18n/i18n";
 import { localePath } from "@/lib/i18n/localePath";
 import { loadAttempts } from "@/lib/storage/storage";
-import { createSyncStorage } from "@/lib/storage/syncStorage";
 
 type PrimaryHeroPath = "/onboarding" | "/today";
 
-async function resolvePrimaryHeroPath({
-  loading,
-  userId,
-}: {
-  loading: boolean;
-  userId?: string;
-}): Promise<PrimaryHeroPath> {
-  if (loadAttempts().length > 0) return "/today";
-  if (loading || !userId) return "/onboarding";
+function onStorageChange(notify: () => void) {
+  window.addEventListener("storage", notify);
+  return () => window.removeEventListener("storage", notify);
+}
 
-  try {
-    await createSyncStorage(userId).sync();
-  } catch (err) {
-    console.error("[onboarding] failed to sync attempt history before hero CTA", err);
-  }
-
+function resolvePrimaryHeroPath(): PrimaryHeroPath {
   return loadAttempts().length > 0 ? "/today" : "/onboarding";
 }
 
 export function HeroSection() {
   const { t, locale } = useLocale();
   const router = useRouter();
-  const { user, loading } = useCurrentUser();
-  const userId = user?.id;
+  const historyReady = useContext(HistoryReadyContext);
   const sectionRef = useRef<HTMLElement>(null);
-  const [primaryPath, setPrimaryPath] = useState<PrimaryHeroPath>("/onboarding");
-  const [resolvingPrimaryPath, setResolvingPrimaryPath] = useState(false);
+  const primaryPath = useSyncExternalStore(
+    onStorageChange,
+    resolvePrimaryHeroPath,
+    () => "/onboarding",
+  );
 
   const { scrollYProgress } = useScroll({
     target: sectionRef,
@@ -53,6 +44,10 @@ export function HeroSection() {
 
   const scrollToBoard = () => {
     const target = window.innerHeight;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      window.scrollTo({ top: target, behavior: "instant" });
+      return;
+    }
     const start = window.scrollY;
     const distance = target - start;
     const duration = 900;
@@ -68,35 +63,6 @@ export function HeroSection() {
     };
 
     requestAnimationFrame(step);
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function refreshPrimaryPath() {
-      const nextPath = await resolvePrimaryHeroPath({ loading, userId });
-      if (!cancelled) {
-        setPrimaryPath(nextPath);
-      }
-    }
-
-    void refreshPrimaryPath();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [loading, userId]);
-
-  const handlePrimaryCta = async () => {
-    if (resolvingPrimaryPath) return;
-    setResolvingPrimaryPath(true);
-    try {
-      const nextPath = await resolvePrimaryHeroPath({ loading, userId });
-      setPrimaryPath(nextPath);
-      router.push(localePath(locale, nextPath));
-    } finally {
-      setResolvingPrimaryPath(false);
-    }
   };
 
   const titleFont = "font-[family-name:var(--font-headline)]";
@@ -168,10 +134,8 @@ export function HeroSection() {
           <div className="pt-8 flex items-center gap-10">
             <button
               type="button"
-              onClick={() => {
-                void handlePrimaryCta();
-              }}
-              disabled={resolvingPrimaryPath}
+              onClick={() => router.push(localePath(locale, resolvePrimaryHeroPath()))}
+              disabled={!historyReady && primaryPath === "/onboarding"}
               data-hover-target
               data-onboarding-target={primaryPath}
               className="group flex items-center gap-4 text-white font-[family-name:var(--font-sans)] font-light text-sm tracking-[0.2em] uppercase transition-all disabled:cursor-wait disabled:opacity-70"

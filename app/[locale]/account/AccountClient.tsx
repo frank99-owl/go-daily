@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-import { deleteAccount, signOut } from "@/lib/auth/auth";
+import { deleteAccount, useSignOut } from "@/lib/auth/auth";
 import { useLocale } from "@/lib/i18n/i18n";
 import { localePath } from "@/lib/i18n/localePath";
 import { track } from "@/lib/posthog/events";
@@ -29,13 +29,12 @@ export function AccountClient({
   const copy = t.auth.account;
   const router = useRouter();
 
-  const [signingOut, setSigningOut] = useState(false);
+  const { attemptSignOut, signingOut, signOutFailed } = useSignOut();
   const [deleteState, setDeleteState] = useState<DeleteState>({ kind: "hidden" });
   const [portal, setPortal] = useState<PortalState>({ kind: "idle" });
 
   const handleSignOut = async () => {
-    setSigningOut(true);
-    await signOut();
+    if (!(await attemptSignOut())) return;
     router.replace(localePath(locale, "/"));
     // Force a server-component re-render so the nav picks up the new
     // anonymous state without waiting for a full reload.
@@ -99,6 +98,11 @@ export function AccountClient({
           >
             {signingOut ? copy.signingOut : copy.signOut}
           </button>
+          {signOutFailed && (
+            <p role="alert" className="mt-2 text-sm text-[var(--color-warn)]">
+              {copy.signOutFailed}
+            </p>
+          )}
         </div>
       </section>
 

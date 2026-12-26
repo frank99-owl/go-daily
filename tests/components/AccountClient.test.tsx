@@ -8,9 +8,9 @@ const trackMock = vi.hoisted(() => vi.fn());
 const replaceMock = vi.hoisted(() => vi.fn());
 const refreshMock = vi.hoisted(() => vi.fn());
 
-vi.mock("@/lib/auth/auth", () => ({
-  deleteAccount: vi.fn(),
-  signOut: vi.fn(),
+const signOutMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/supabase/client", () => ({
+  createClient: () => ({ auth: { signOut: signOutMock } }),
 }));
 
 vi.mock("@/lib/posthog/events", () => ({
@@ -50,6 +50,7 @@ function deferredFetchMock() {
 
 describe("AccountClient", () => {
   beforeEach(() => {
+    signOutMock.mockReset().mockResolvedValue({ error: null });
     trackMock.mockReset();
     replaceMock.mockReset();
     refreshMock.mockReset();
@@ -64,6 +65,24 @@ describe("AccountClient", () => {
     renderAccount(false);
 
     expect(screen.queryByRole("button", { name: "Manage subscription" })).toBeNull();
+  });
+
+  it("keeps the user on the account page after a sign-out error and allows retry", async () => {
+    signOutMock.mockResolvedValueOnce({ error: new Error("offline") });
+    renderAccount();
+    const button = screen.getByRole("button", { name: "Sign out" });
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't sign out. Please try again.",
+    );
+    expect(button).toBeEnabled();
+    expect(replaceMock).not.toHaveBeenCalled();
+    expect(refreshMock).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/en"));
+    expect(refreshMock).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("opens the Stripe billing portal and tracks the account portal click", async () => {

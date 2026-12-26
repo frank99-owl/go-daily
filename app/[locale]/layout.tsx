@@ -126,17 +126,24 @@ export default async function LocaleLayout({
             <Suspense fallback={null}>
               <AuthRedirectBridge />
             </Suspense>
-            <ClientInit />
-            <div className="flex flex-col min-h-screen">
-              <Nav />
-              <main className="flex-1 w-full pb-24 sm:pb-32">{children}</main>
-              <Footer />
-            </div>
+            <ClientInit>
+              <div className="flex flex-col min-h-screen">
+                <Nav />
+                <main className="flex-1 w-full pb-24 sm:pb-32">{children}</main>
+                <Footer />
+              </div>
+            </ClientInit>
           </LocaleProvider>
         </PostHogProvider>
         <GlobalCursor />
-        <Analytics />
-        <SpeedInsights />
+        {/* Only Vercel serves the /_vercel scripts. Local and self-hosted
+            production builds otherwise request two missing files per visit. */}
+        {process.env.VERCEL === "1" && (
+          <>
+            <Analytics />
+            <SpeedInsights />
+          </>
+        )}
       </body>
     </html>
   );

@@ -5,7 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { LocalizedLink } from "@/components/LocalizedLink";
-import { nextForLocale, signOut, useCurrentUser } from "@/lib/auth/auth";
+import { nextForLocale, useCurrentUser, useSignOut } from "@/lib/auth/auth";
 import { useLocale } from "@/lib/i18n/i18n";
 import { localePath } from "@/lib/i18n/localePath";
 
@@ -25,7 +25,7 @@ export function UserMenu() {
   const searchParams = useSearchParams();
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const [signingOut, setSigningOut] = useState(false);
+  const { attemptSignOut, signingOut, signOutFailed } = useSignOut();
 
   // Close on outside click / Escape so the dropdown feels native.
   useEffect(() => {
@@ -105,8 +105,7 @@ export function UserMenu() {
   }
 
   const handleSignOut = async () => {
-    setSigningOut(true);
-    await signOut();
+    if (!(await attemptSignOut())) return;
     setOpen(false);
     router.replace(localePath(locale, "/"));
     router.refresh();
@@ -162,6 +161,11 @@ export function UserMenu() {
             <LogOut className="h-3.5 w-3.5" />
             {signingOut ? t.auth.account.signingOut : t.nav.signOut}
           </button>
+          {signOutFailed && (
+            <p role="alert" className="px-4 pb-3 text-sm text-[var(--color-warn)]">
+              {t.auth.account.signOutFailed}
+            </p>
+          )}
         </div>
       ) : null}
     </div>

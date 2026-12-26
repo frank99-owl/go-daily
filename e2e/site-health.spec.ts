@@ -45,11 +45,8 @@ test.describe("site health", () => {
   test("keeps the landing page free of errors and automatic login interruptions", async ({
     page,
   }) => {
-    // Telemetry endpoints only exist on Vercel, so locally they 404 and the
-    // browser complains. Filter on the URL of the resource that failed rather
-    // than the message text, which for load failures carries no URL at all —
-    // that way a genuine 404 from the app itself is still caught.
-    const THIRD_PARTY = /_vercel|posthog|speed-insights|\/favicon/i;
+    // A standalone production build must not try to load Vercel-only scripts.
+    const THIRD_PARTY = /posthog/i;
     const errors: string[] = [];
 
     page.on("console", (msg) => {

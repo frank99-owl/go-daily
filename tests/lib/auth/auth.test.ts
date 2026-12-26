@@ -5,6 +5,7 @@ import {
   isLikelyEmail,
   signInWithGoogle,
   signInWithEmail,
+  signOut,
   deleteAccount,
   useCurrentUser,
 } from "../../../lib/auth/auth";
@@ -34,6 +35,7 @@ global.fetch = vi.fn();
 describe("Auth Methods", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockSignOut.mockResolvedValue({ error: null });
     // Setup window.location for buildCallbackUrl
     Object.defineProperty(window, "location", {
       value: { origin: "http://localhost:3000", protocol: "http:" },
@@ -102,13 +104,42 @@ describe("Auth Methods", () => {
     });
   });
 
+  describe("signOut", () => {
+    it("keeps the normal all-device sign-out scope", async () => {
+      await expect(signOut()).resolves.toBeUndefined();
+      expect(mockSignOut).toHaveBeenCalledWith({ scope: "global" });
+    });
+
+    it("rejects on both returned and thrown session errors", async () => {
+      const failure = new Error("offline");
+      mockSignOut.mockResolvedValueOnce({ error: failure }).mockRejectedValueOnce(failure);
+      await expect(signOut()).rejects.toBe(failure);
+      await expect(signOut()).rejects.toBe(failure);
+    });
+  });
+
   describe("deleteAccount", () => {
     it("handles success", async () => {
       vi.mocked(global.fetch).mockResolvedValue({ ok: true } as Response);
       const res = await deleteAccount();
       expect(res).toEqual({ ok: true });
-      expect(mockSignOut).toHaveBeenCalled();
+      expect(mockSignOut).toHaveBeenCalledWith({ scope: "local" });
     });
+
+    it.each(["returned", "thrown"])(
+      "keeps deletion successful after a %s cleanup error",
+      async (mode) => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const error = new Error("offline");
+        if (mode === "returned") mockSignOut.mockResolvedValueOnce({ error });
+        else mockSignOut.mockRejectedValueOnce(error);
+        vi.mocked(global.fetch).mockResolvedValue({ ok: true } as Response);
+        await expect(deleteAccount()).resolves.toEqual({ ok: true });
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        expect(mockSignOut).toHaveBeenCalledWith({ scope: "local" });
+        expect(warn).toHaveBeenCalledWith("[auth] local sign-out after account deletion failed");
+      },
+    );
 
     it("handles api error", async () => {
       vi.mocked(global.fetch).mockResolvedValue({
