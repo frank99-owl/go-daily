@@ -41,13 +41,15 @@ interface DuplicateReport {
   totalGroups: number;
   totalDuplicatePuzzles: number;
   groups: DuplicateGroup[];
+  answerConflicts: { puzzleIds: string[]; refutingPuzzleIds: string[] }[];
+}
+
+function coordKey(c: Coord): string {
+  return `${c.x},${c.y}`;
 }
 
 function sortCoords(coords: Coord[]): string {
-  return coords
-    .map((c) => `${c.x},${c.y}`)
-    .sort()
-    .join("|");
+  return coords.map(coordKey).sort().join("|");
 }
 
 function sortStones(stones: Stone[]): string {
@@ -57,30 +59,39 @@ function sortStones(stones: Stone[]): string {
     .join("|");
 }
 
-function canonicalKey(puzzle: Puzzle): string {
-  return [
-    puzzle.boardSize,
-    puzzle.toPlay,
-    sortStones(puzzle.stones ?? []),
-    sortCoords(puzzle.correct ?? []),
-  ].join("::");
+function groupByKey(groups: Map<string, Puzzle[]>, key: string, puzzle: Puzzle) {
+  const group = groups.get(key);
+  if (group) group.push(puzzle);
+  else groups.set(key, [puzzle]);
 }
 
 function allSame(values: string[]): boolean {
   return new Set(values).size === 1;
 }
 
-function buildReport(): DuplicateReport {
+export function buildReport(library: Puzzle[] = PUZZLES): DuplicateReport {
   const buckets = new Map<string, Puzzle[]>();
+  const questions = new Map<string, Puzzle[]>();
 
-  for (const puzzle of PUZZLES) {
-    const key = canonicalKey(puzzle);
-    const bucket = buckets.get(key);
-    if (bucket) {
-      bucket.push(puzzle);
-    } else {
-      buckets.set(key, [puzzle]);
-    }
+  for (const puzzle of library) {
+    const position = [puzzle.boardSize, puzzle.toPlay, sortStones(puzzle.stones)].join("::");
+    // Keep existing duplicate counts comparable. Check for disagreements
+    // separately, grouping by the question the player sees before submitting.
+    groupByKey(buckets, `${position}::${sortCoords(puzzle.correct)}`, puzzle);
+    const { en, zh, ja, ko } = puzzle.prompt;
+    groupByKey(questions, JSON.stringify([position, en, zh, ja, ko]), puzzle);
+  }
+
+  const answerConflicts: DuplicateReport["answerConflicts"] = [];
+  for (const group of questions.values()) {
+    if (group.length < 2 || allSame(group.map((p) => sortCoords(p.correct)))) continue;
+    const accepted = new Set(group.flatMap((p) => p.correct.map(coordKey)));
+    answerConflicts.push({
+      puzzleIds: group.map((p) => p.id),
+      refutingPuzzleIds: group
+        .filter((p) => p.wrongBranches?.some((b) => accepted.has(coordKey(b.userWrongMove))))
+        .map((p) => p.id),
+    });
   }
 
   const groups: DuplicateGroup[] = [];
@@ -113,14 +124,15 @@ function buildReport(): DuplicateReport {
 
   return {
     generatedAt: new Date().toISOString(),
-    totalPuzzles: PUZZLES.length,
+    totalPuzzles: library.length,
     totalGroups: groups.length,
     totalDuplicatePuzzles: groups.reduce((sum, g) => sum + g.puzzleIds.length, 0),
     groups,
+    answerConflicts,
   };
 }
 
-function generateMarkdown(report: DuplicateReport): string {
+export function generateMarkdown(report: DuplicateReport): string {
   const exactDuplicates = report.groups.filter(
     (g) => g.sameTag && g.sameDifficulty && g.sameSource && g.samePrompt && g.sameSolutionNote,
   );
@@ -138,8 +150,26 @@ function generateMarkdown(report: DuplicateReport): string {
     `- **Puzzles in Duplicate Groups:** ${report.totalDuplicatePuzzles}`,
     `- **Exact Duplicates (same everything):** ${exactDuplicates.length} groups`,
     `- **Partial Duplicates (same position, differ elsewhere):** ${partialDuplicates.length} groups`,
+    `- **Conflicting answers to the same question:** ${report.answerConflicts.length} groups`,
     ``,
   ];
+
+  if (report.answerConflicts.length) {
+    lines.push(
+      "## Answers requiring editorial review",
+      "",
+      "These puzzles share the same position, player to move and prompt in all four languages. Check the source before changing any answers.",
+      "",
+      "| Puzzle IDs | Puzzles refuting a move accepted in the group |",
+      "| --- | --- |",
+    );
+    for (const group of report.answerConflicts) {
+      lines.push(
+        `| ${group.puzzleIds.join(", ")} | ${group.refutingPuzzleIds.join(", ") || "—"} |`,
+      );
+    }
+    lines.push("");
+  }
 
   if (exactDuplicates.length > 0) {
     lines.push(`## Exact Duplicates`);
@@ -181,10 +211,10 @@ function generateMarkdown(report: DuplicateReport): string {
     lines.push(``);
   }
 
-  if (report.groups.length === 0) {
+  if (report.groups.length === 0 && report.answerConflicts.length === 0) {
     lines.push(`## No Duplicates Found`);
     lines.push(``);
-    lines.push(`All ${report.totalPuzzles} puzzles have unique board positions.`);
+    lines.push("No matching position and answer pairs were repeated.");
     lines.push(``);
   }
 
