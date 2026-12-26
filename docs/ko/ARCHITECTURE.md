@@ -42,18 +42,20 @@ Zod 기반 중앙 집중식 환경 변수 검증기. 각 도메인(Coach, Stripe
 
 시스템은 3상태 동기화 모델을 채택하고 있습니다:
 
-1.  **`anon` (LocalStorage 전용)**: 비로그인 사용자를 위한 1차 저장소입니다. 네트워크 호출이 발생하지 않습니다.
-2.  **`logged-in-online` (LocalStorage + IndexedDB 큐 + Supabase)**: 인증된 사용자가 활성 연결을 유지하는 경우입니다. 쓰기 작업은 즉각적인 피드백을 위해 LocalStorage에 기록되고, 영구 버퍼 역할을 하는 IndexedDB에 큐잉되며, `syncStorage.ts`를 통해 즉시 Supabase로 배치 플러시됩니다.
-3.  **`logged-in-offline` (LocalStorage + IndexedDB 큐)**: 인증된 사용자가 연결을 상실한 경우입니다. 쓰기 작업은 여전히 LocalStorage와 IndexedDB에 기록되지만, Supabase 플러시는 연기됩니다. 재시도 메커니즘이 `online` 이벤트 발생 시 또는 다음 페이지 로드 시 동기화를 트리거합니다.
+1.  **`anon` (LocalStorage 전용)** 게스트의 학습 기록은 현재 브라우저에만 저장합니다. 제출한 수는 서버에서 판정합니다.
+2.  **`logged-in-online` (LocalStorage + IndexedDB 큐 + Supabase)** `syncStorage.ts`는 기기에 먼저 저장하고 계정별 IndexedDB 대기열에 추가합니다. 업로드가 확인된 기록만 대기열에서 제거합니다.
+3.  **`logged-in-offline` (LocalStorage + IndexedDB 큐)** 오프라인 대기열은 새로고침 후에도 유지됩니다. 다시 연결되면 미전송 기록을 전송하고, 명시적으로 동기화할 때는 클라우드 기록도 가져옵니다. IndexedDB를 쓸 수 없으면 재시도할 기록은 현재 탭에만 남습니다.
+
+같은 브라우저에서는 기기의 학습 기록을 공유합니다. 계정 정보가 없는 기존 대기열은 보존하고 자동 전송하지 않습니다. Pro 복습 페이지는 프로필 시간대를 기준으로 동기화된 풀이를 처리합니다.
 
 ### `lib/coach/` (AI 지능)
 
 - **프롬프트 관리**: `coachPrompt.ts`에 집중하여 모든 문제에 동일한 코칭 계약(해설·분기 정보를 근거로 삼음, 페르소나 톤, 로케일별 스타일 블록)을 적용합니다.
 - **품질 관리 및 접근성**: `coachEligibility.ts`는 문제를 `blocked`, `thin`, `explained`, `coach-ready` 등급으로 분류하며 `hasVariationSupport` 여부를 반환합니다. `coachBasicEligibleIds.json`, `coachReadyIds.json`, `variationGroups.json`은 각각 기초 승인, 전체 코치 승인, 변화도 승인 목록을 관리하며 `getCoachAccess()`가 런타임에 이들을 복합 검증합니다. 4개 국어 해설이 존재하더라도 `solutionSequence`나 `wrongBranches`가 누락된 문제는 단순히 '해설 포함' 단계일 뿐, 완전한 AI 코칭 가능 문제로 분류되지 않습니다.
 - **할당량·날짜 창**: `coachQuota.ts`는 사용자 타임존 기준 날짜 서식 및 자연월/청구 앵커 월 창(`formatDateInTimeZone`, `getNaturalMonthWindow`, `getBillingAnchoredMonthWindow`)을 제공합니다. 메시지 횟수 상한은 `lib/entitlements.ts`에 정의되며 `getCoachState` 등에서 적용됩니다.
-- **사용 카운터**: 로그인·게스트 코치 메시지 수는 Postgres에 저장되며, 동시 접속 시 RPC(`increment_coach_usage`, `increment_guest_coach_usage`)로 원자적 upsert 증분합니다.
+- **사용 카운터**: 로그인·게스트 코치 메시지 수는 Postgres에 저장되며, 동시 접속 시 RPC(`try_increment_coach_usage`, `try_increment_guest_coach_usage`)로 원자적 upsert 증분합니다.
 - **라우트 헬퍼**: `coachRouteHelpers.ts`가 ID 확인, 할당량 검증, 사용량 과금/환불, 상류 오류 분류를 담당합니다.
-- **스트리밍**: `coachStreamHandler.ts`가 SSE 응답 구성, 기록 트리밍, 상류 스트리밍 전달 및 오류 복구를 처리합니다.
+- **스트리밍**: `coachStreamHandler.ts`가 SSE 응답 구성, 기록 트리밍, 상류 스트리밍 전달 및 오류 복구를 처리합니다. `CoachDialogue`는 계정 또는 게스트, 문제, 언어, 코치별로 완료된 대화를 저장합니다. `coachRequest.ts`는 현재 질문과 최근 문답을 8 KiB 이내로 맞춥니다. 답변이 표시되기 전에만 대체 모델로 전환합니다.
 - **분석**: `coachAnalytics.ts`가 코치 요청 완료·실패 이벤트를 PostHog에 전송합니다.
 
 ### `lib/i18n/` (글로벌 존재감)

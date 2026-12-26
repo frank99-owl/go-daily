@@ -38,9 +38,10 @@ export function CoachPersonaSelector({ selectedId, onSelect }: Props) {
     if (left + panelW > viewportW - 16) {
       left = Math.max(16, viewportW - panelW - 16);
     }
-    const top = rect.top;
-    const maxHeight = rect.height;
-    setPanelPos({ top, left, maxHeight: Math.min(maxHeight, 500) });
+    // Keep the options below the fixed header and inside a short viewport.
+    const maxHeight = Math.min(rect.height, 500, window.innerHeight - 96);
+    const top = Math.max(72, Math.min(rect.top, window.innerHeight - maxHeight - 16));
+    setPanelPos({ top, left, maxHeight });
   }, []);
 
   const open = useCallback(() => {
@@ -63,6 +64,7 @@ export function CoachPersonaSelector({ selectedId, onSelect }: Props) {
   // Close on click outside or Escape.
   useEffect(() => {
     if (!isOpen) return;
+    panelRef.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus();
     const handleOutside = (e: MouseEvent) => {
       const target = e.target as Node;
       if (buttonRef.current?.contains(target)) return;
@@ -70,7 +72,10 @@ export function CoachPersonaSelector({ selectedId, onSelect }: Props) {
       setIsOpen(false);
     };
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setIsOpen(false);
+      if (e.key === "Escape") {
+        setIsOpen(false);
+        buttonRef.current?.focus({ preventScroll: true });
+      }
     };
     document.addEventListener("mousedown", handleOutside);
     document.addEventListener("keydown", handleEscape);
@@ -87,16 +92,21 @@ export function CoachPersonaSelector({ selectedId, onSelect }: Props) {
         type="button"
         onClick={() => (isOpen ? setIsOpen(false) : open())}
         aria-expanded={isOpen}
-        aria-label={t.result.selectMentor}
+        aria-label={`${t.result.selectMentor} — ${selectedPersona.name[locale]}`}
         className="flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.04] px-2.5 py-1.5 hover:border-[color:var(--color-accent)]/40 hover:bg-white/[0.08] transition-all group"
       >
-        <div className="w-5 h-5 rounded-full bg-gradient-to-br from-[color:var(--color-accent)] to-blue-600 flex items-center justify-center text-[10px] font-bold text-black uppercase shadow-[0_0_6px_rgba(0,242,255,0.12)]">
+        <div
+          aria-hidden="true"
+          className="w-5 h-5 rounded-full bg-gradient-to-br from-[color:var(--color-accent)] to-blue-600 flex items-center justify-center text-[10px] font-bold text-black uppercase shadow-[0_0_6px_rgba(0,242,255,0.12)]"
+        >
           {selectedPersona.name[locale]?.[0] || "C"}
         </div>
         <span className="text-xs text-white/70 font-medium group-hover:text-[color:var(--color-accent)] transition-colors">
           {selectedPersona.name[locale] || selectedPersona.name["en"]}
         </span>
-        <span className="text-xs opacity-50">{selectedPersona.emblem}</span>
+        <span aria-hidden="true" className="text-xs opacity-50">
+          {selectedPersona.emblem}
+        </span>
         <ChevronDown
           className={`h-3 w-3 text-white/25 transition-transform ${isOpen ? "rotate-180" : ""}`}
         />
@@ -107,7 +117,9 @@ export function CoachPersonaSelector({ selectedId, onSelect }: Props) {
         createPortal(
           <div
             ref={panelRef}
-            className="fixed z-[70] w-[340px] rounded-xl border border-white/10 bg-[#0b0f1a]/95 backdrop-blur-xl shadow-2xl shadow-black/50 overflow-hidden"
+            role="group"
+            aria-label={t.result.selectMentor}
+            className="fixed z-[70] w-[340px] max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-[#0b0f1a]/95 backdrop-blur-xl shadow-2xl shadow-black/50 overflow-hidden"
             style={{ top: panelPos.top, left: panelPos.left, maxHeight: panelPos.maxHeight }}
           >
             <div className="px-4 py-2.5 border-b border-white/5">
@@ -122,9 +134,12 @@ export function CoachPersonaSelector({ selectedId, onSelect }: Props) {
                 return (
                   <button
                     key={p.id}
+                    type="button"
+                    aria-pressed={isSelected}
                     onClick={() => {
                       onSelect(p.id);
                       setIsOpen(false);
+                      buttonRef.current?.focus({ preventScroll: true });
                     }}
                     className={`w-full flex items-start gap-3 px-4 py-3 text-left transition-all group ${
                       isSelected ? "bg-[color:var(--color-accent)]/8" : "hover:bg-white/[0.04]"

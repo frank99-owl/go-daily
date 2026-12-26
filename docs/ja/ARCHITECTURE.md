@@ -42,18 +42,20 @@ Zod ベースの集中型環境変数検証器。各ドメイン（Coach、Strip
 
 システムは3状態同期モデルを採用しています：
 
-1.  **`anon`（LocalStorage のみ）**：未ログインユーザーのプライマリソース。ネットワーク呼び出しは行われません。
-2.  **`logged-in-online`（LocalStorage + IndexedDB キュー + Supabase）**：認証済みで接続中のユーザー向け。書き込みは即座のフィードバックのために LocalStorage に行われ、永続的なバッファとして IndexedDB にキューイングされ、`syncStorage.ts` により即座に Supabase へバッチフラッシュされます。
-3.  **`logged-in-offline`（LocalStorage + IndexedDB キュー）**：認証済みだが接続を失ったユーザー向け。書き込みは引き続き LocalStorage と IndexedDB に行われますが、Supabase へのフラッシュは延期されます。リトライメカニズムが `online` イベント発火時または次回ページロード時に同期を実行します。
+1.  **`anon`（LocalStorage のみ）** ゲストの学習履歴はこのブラウザー内に保存します。着手の判定はサーバーが行います。
+2.  **`logged-in-online`（LocalStorage + IndexedDB キュー + Supabase）** `syncStorage.ts` は端末に保存し、アカウント別に IndexedDB のキューへ追加します。送信に成功した記録だけをキューから取り除きます。
+3.  **`logged-in-offline`（LocalStorage + IndexedDB キュー）** オフラインのキューは再読み込み後も残ります。再接続時は未送信分を送り、明示的な同期ではクラウドの履歴も取得します。IndexedDB が使えない場合、再送待ちの記録は現在のタブにのみ残ります。
+
+端末の履歴は同じブラウザーで共有されます。アカウント情報のない旧キューは保持し、自動送信しません。Pro の復習ページはプロフィールのタイムゾーンで同期済みの解答を処理します。
 
 ### `lib/coach/` (AI インテリジェンス)
 
 - **プロンプト管理**：`coachPrompt.ts` に集約し、問題ごとに同じコーチング契約（解説・分岐などを正として扱う、ペルソナの口調、言語別スタイル）を適用します。
 - **品質管理とアクセス制限**：`coachEligibility.ts` は問題を `blocked`、`thin`、`explained`、`coach-ready` の各品質層に区分し、`hasVariationSupport` を返します。`coachBasicEligibleIds.json` は基礎説明の対象、`coachReadyIds.json` は完全なコーチの承認対象、`variationGroups.json` は変化図整理済みのグループを表し、`getCoachAccess()` が実行時チェックと重ねて制御します。四言語の解説があっても、`solutionSequence` や `wrongBranches` が欠けている問題は「説明十分」に留まり、完全な AI コーチ対応問題とはみなされません。
 - **割り当てと日付ウィンドウ**：`coachQuota.ts` はユーザー TZ の日付整形と自然月／請求アンカー月ウィンドウ（`formatDateInTimeZone`、`getNaturalMonthWindow`、`getBillingAnchoredMonthWindow`）を提供。メッセージ回数上限は `lib/entitlements.ts` で定义され、`getCoachState` 等で消費されます。
-- **利用カウンタ**：ログイン／ゲストのコーチ回数は Postgres に保存。同時実行下では RPC（`increment_coach_usage`、`increment_guest_coach_usage`）により原子的な upsert で加算します。
+- **利用カウンタ**：ログイン／ゲストのコーチ回数は Postgres に保存。同時実行下では RPC（`try_increment_coach_usage`、`try_increment_guest_coach_usage`）により原子的な upsert で加算します。
 - **ルートヘルパー**：`coachRouteHelpers.ts` が ID 解決、割り当て確認、利用量チャージ／返金、上流エラー分類を担当。
-- **ストリーミング**：`coachStreamHandler.ts` が SSE 応答構築、履歴トリミング、上流ストリーム転送とエラー回復を処理。
+- **ストリーミング**：`coachStreamHandler.ts` が SSE 応答構築、履歴トリミング、上流ストリーム転送とエラー回復を処理。 `CoachDialogue` はアカウントまたはゲスト、問題、言語、コーチごとに完了した対話を保存します。`coachRequest.ts` は現在の質問と直近のやり取りを 8 KiB 以内に収めます。予備モデルへの切り替えは回答の表示前に限ります。
 - **アナリティクス**：`coachAnalytics.ts` がコーチリクエストの完了・失敗イベントを PostHog に送信。
 
 ### `lib/i18n/` (グローバル展開)

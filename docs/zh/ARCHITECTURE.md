@@ -42,18 +42,20 @@
 
 系统采用三态同步模型：
 
-1.  **`anon`（仅 LocalStorage）**：非登录用户的首要存储，不发起任何网络请求。
-2.  **`logged-in-online`（LocalStorage + IndexedDB 队列 + Supabase）**：已登录且有网络连接的用户。写入操作首先存入 LocalStorage 以获得即时反馈，同时入队 IndexedDB 作为持久缓冲，并通过 `syncStorage.ts` 立即批量刷新至 Supabase。
-3.  **`logged-in-offline`（LocalStorage + IndexedDB 队列）**：已登录但失去网络连接的用户。写入操作仍存入 LocalStorage 和 IndexedDB，但 Supabase 刷新会被推迟。重试机制会在 `online` 事件触发或下次页面加载时发起同步。
+1.  **`anon`（仅 LocalStorage）** 游客的学习记录仅保存在当前浏览器，提交的着法仍由服务端判定。
+2.  **`logged-in-online`（LocalStorage + IndexedDB 队列 + Supabase）** `syncStorage.ts` 先在本机保存，再写入按账号隔离的 IndexedDB 队列。上传成功后只移除本批已确认的记录。
+3.  **`logged-in-offline`（LocalStorage + IndexedDB 队列）** 离线队列可跨刷新保留。恢复联网时只推送待上传记录，显式同步还会拉取云端历史。IndexedDB 不可用时，未上传的重试记录只在当前标签页保留。
+
+本机学习历史仍由同一浏览器共享。旧队列没有账号标识，保留但不自动上传。Pro 复习页按个人档案时区处理已同步的作答。
 
 ### `lib/coach/` (AI 智能)
 
 - **提示词工程**：集中在 `coachPrompt.ts`，各题共用同一套教练契约（以解析与分支信息为准、人设语气、按语言的文风段落）。
 - **质量准入**：`coachEligibility.ts` 负责把题目分为 `blocked`、`thin`、`explained`、`coach-ready`，并显式返回 `hasVariationSupport`。`coachBasicEligibleIds.json`、`coachReadyIds.json`、`variationGroups.json` 分别承载基础准入、完整 Coach 批准和变例组；`getCoachAccess()` 叠加运行时质量校验。有四语言解析但缺少 `solutionSequence` / `wrongBranches` 的题目只属于解释充分，不等同于完整 AI 教练题。
 - **配额与时间窗**：`coachQuota.ts` 提供按用户时区格式化日期与自然月 / 计费锚定月窗口（`formatDateInTimeZone`、`getNaturalMonthWindow`、`getBillingAnchoredMonthWindow`）。各档位的条数上限定义在 `lib/entitlements.ts`（并受 `getCoachState` 等消费）。
-- **使用量计数**：登录与访客教练消息次数持久化在 Postgres；并发下通过 RPC（`increment_coach_usage`、`increment_guest_coach_usage`）原子自增，避免读改写竞态。
+- **使用量计数**：登录与访客教练消息次数持久化在 Postgres；并发下通过 RPC（`try_increment_coach_usage`、`try_increment_guest_coach_usage`）原子自增，避免读改写竞态。
 - **路由辅助**：`coachRouteHelpers.ts` 提供身份解析、配额校验、用量扣费/退还、上游错误分类。
-- **流式处理**：`coachStreamHandler.ts` 负责 SSE 响应构建、历史裁剪、上游流式转发及错误恢复。
+- **流式处理**：`coachStreamHandler.ts` 负责 SSE 响应构建、历史裁剪、上游流式转发及错误恢复。 `CoachDialogue` 按账号或访客、题目、语言和导师分别保存完整问答。`coachRequest.ts` 在 8 KiB 内保留最近几轮完整对话和当前问题。只有在尚未输出可见内容时才能切换备用模型。
 - **分析埋点**：`coachAnalytics.ts` 将教练请求完成与失败事件上报 PostHog。
 
 ### `lib/i18n/` (全球化呈现)

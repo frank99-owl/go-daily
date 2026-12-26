@@ -58,7 +58,7 @@
 | 403             | `device_limit` … `getCoachState` で端末制限                                                     |
 | 403             | `coach_unavailable` … パズルがコーチ非対応（`getCoachAccess`）                                  |
 | 404             | 未知の `puzzleId`                                                                               |
-| 413             | ボディが **8 KB** 超（`MAX_BODY_BYTES`）                                                        |
+| 413             | ボディが **8 KB** 超（`COACH_MAX_BODY_BYTES`）                                                  |
 | 429             | `daily_limit_reached` … **日次**または（ゲストのみ）**IP 日次**（`usage` が `null` の場合あり） |
 | 429             | `monthly_limit_reached`                                                                         |
 | 429             | 汎用 IP レート制限                                                                              |

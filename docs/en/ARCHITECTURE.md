@@ -42,18 +42,20 @@ A centralized, Zod-based environment variable validator. Each domain (Coach, Str
 
 The system operates on a three-state synchronization model:
 
-1.  **`anon` (LocalStorage only)**: Primary source for non-logged-in users. No network calls are made.
-2.  **`logged-in-online` (LocalStorage + IndexedDB queue + Supabase)**: For authenticated users with an active connection. Writes go to LocalStorage for instant feedback, are enqueued in IndexedDB as a durable buffer, and are batch-flushed to Supabase immediately via `syncStorage.ts`.
-3.  **`logged-in-offline` (LocalStorage + IndexedDB queue)**: For authenticated users who have lost connectivity. Writes still go to LocalStorage and IndexedDB, but the Supabase flush is deferred. A retry mechanism triggers the sync when the `online` event fires or on the next page load.
+1.  **`anon` (LocalStorage only)** Guest attempts stay in this browser. The server still judges submitted moves.
+2.  **`logged-in-online` (LocalStorage + IndexedDB queue + Supabase)** `syncStorage.ts` saves locally and queues attempts in IndexedDB by account. A successful upload removes only the acknowledged attempts.
+3.  **`logged-in-offline` (LocalStorage + IndexedDB queue)** While offline, the queue survives reloads. Reconnecting pushes pending attempts. An explicit sync also fetches remote history. If IndexedDB fails, unsent retries remain only in the current tab.
+
+Local attempt history is shared on this browser. The old queue has no account identifier, so it is preserved without automatic upload. The Pro review page applies synced attempts in the profile time zone.
 
 ### `lib/coach/` (AI Intelligence)
 
 - **Prompting**: Centralized in `coachPrompt.ts` so every puzzle shares the same coaching contract (solution notes and variation metadata treated as ground truth, persona tone, locale-specific style blocks).
 - **Quality Gates**: `coachEligibility.ts` groups puzzles into `blocked`, `thin`, `explained`, or `coach-ready` tiers, returning `hasVariationSupport`. Data files `coachBasicEligibleIds.json`, `coachReadyIds.json`, and `variationGroups.json` carry basic eligibility, full Coach approval, and variation groups respectively. `getCoachAccess()` layers these with runtime quality checks. Puzzles with explanations but lacking `solutionSequence` or `wrongBranches` are explained but do not qualify as full Coach-ready.
 - **Budgeting**: `coachQuota.ts` provides date utility functions (`formatDateInTimeZone`, `getNaturalMonthWindow`, `getBillingAnchoredMonthWindow`) used for billing-period calculations. The actual quota limits are enforced in `lib/entitlements.ts`.
-- **Usage counters**: Logged-in and guest coach message counts persist in Postgres; increments go through RPCs (`increment_coach_usage`, `increment_guest_coach_usage`) for atomic upserts under concurrency.
+- **Usage counters**: Logged-in and guest coach message counts persist in Postgres; increments go through RPCs (`try_increment_coach_usage`, `try_increment_guest_coach_usage`) for atomic upserts under concurrency.
 - **Route Helpers**: `coachRouteHelpers.ts` provides identity resolution, quota checking, usage charging/refunding, and upstream error classification.
-- **Streaming**: `coachStreamHandler.ts` handles SSE response construction, history trimming, and upstream streaming with error recovery.
+- **Streaming**: `coachStreamHandler.ts` handles SSE response construction, history trimming, and upstream streaming with error recovery. `CoachDialogue` stores completed turns separately by account or guest, puzzle, locale and coach. `coachRequest.ts` fits recent complete turns and the current question into 8 KiB. A second provider can take over only before visible output.
 - **Analytics**: `coachAnalytics.ts` captures coach request completion and failure events for PostHog.
 
 ### `lib/i18n/` (Global Presence)

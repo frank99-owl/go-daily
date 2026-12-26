@@ -58,7 +58,7 @@ Counters are incremented **before** streaming begins, so aborted connections sti
 | 403             | `device_limit`          | Free user exceeded device limit (`getCoachState`)                                                                                |
 | 403             | `coach_unavailable`     | Puzzle not coach-eligible (`getCoachAccess`)                                                                                     |
 | 404             | —                       | Unknown `puzzleId`                                                                                                               |
-| 413             | —                       | Body larger than **8 KB** (`MAX_BODY_BYTES`)                                                                                     |
+| 413             | —                       | Body larger than **8 KB** (`COACH_MAX_BODY_BYTES`)                                                                               |
 | 429             | `daily_limit_reached`   | User or guest **daily** coach quota exhausted, **or** (guest-only) **per-IP daily** cap (`checkIpLimit` — `usage` may be `null`) |
 | 429             | `monthly_limit_reached` | **Monthly** quota exhausted                                                                                                      |
 | 429             | —                       | Generic IP rate limiter (`rateLimiter`)                                                                                          |

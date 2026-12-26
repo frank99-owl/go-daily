@@ -58,7 +58,7 @@
 | 403             | `device_limit` … `getCoachState` 기기 한도                                               |
 | 403             | `coach_unavailable` … 코칭 미승인 퍼즐 (`getCoachAccess`)                                |
 | 404             | 알 수 없는 `puzzleId`                                                                    |
-| 413             | 본문 **8 KB** 초과 (`MAX_BODY_BYTES`)                                                    |
+| 413             | 본문 **8 KB** 초과 (`COACH_MAX_BODY_BYTES`)                                              |
 | 429             | `daily_limit_reached` … 일일 한도 또는(게스트만) **IP 일일**(`usage`가 `null`일 수 있음) |
 | 429             | `monthly_limit_reached`                                                                  |
 | 429             | 일반 IP 속도 제한                                                                        |

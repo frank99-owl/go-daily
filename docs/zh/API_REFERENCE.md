@@ -58,7 +58,7 @@
 | 403             | `device_limit`          | 超出免费档设备限制（`getCoachState`）                                                                    |
 | 403             | `coach_unavailable`     | 题目未开放教练（`getCoachAccess`）                                                                       |
 | 404             | —                       | 未知 `puzzleId`                                                                                          |
-| 413             | —                       | 请求体大于 **8 KB**（`MAX_BODY_BYTES`）                                                                  |
+| 413             | —                       | 请求体大于 **8 KB**（`COACH_MAX_BODY_BYTES`）                                                            |
 | 429             | `daily_limit_reached`   | 登录用户或访客的 **日**配额用尽，或（仅访客）**按 IP 的日**上限（`checkIpLimit`，`usage` 可能为 `null`） |
 | 429             | `monthly_limit_reached` | **月**配额用尽                                                                                           |
 | 429             | —                       | 通用 IP 限频（`rateLimiter`）                                                                            |

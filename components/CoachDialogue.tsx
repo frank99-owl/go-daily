@@ -8,12 +8,17 @@ import { LocalizedLink } from "@/components/LocalizedLink";
 import { useCurrentUser } from "@/lib/auth/auth";
 import { getOrCreateDeviceId } from "@/lib/auth/deviceId";
 import { type CoachErrorCode, isCoachErrorCode } from "@/lib/coach/coachErrorCodes";
+import { prepareCoachRequest } from "@/lib/coach/coachRequest";
 import { DEFAULT_PERSONA, type PersonaId } from "@/lib/coach/personas";
 import { useLocale } from "@/lib/i18n/i18n";
 import { track } from "@/lib/posthog/events";
 import type { CoachQuotaAnalyticsState } from "@/lib/posthog/eventTypes";
-import { GUARD_REJECTION_CODES, isGuardRejectionCode } from "@/lib/promptGuardCodes";
-import type { CoachMessage, Coord, Locale, PublicCoachAccess } from "@/types";
+import {
+  GUARD_REJECTION_CODES,
+  type GuardRejectionCode,
+  isGuardRejectionCode,
+} from "@/lib/promptGuardCodes";
+import type { CoachMessage, Coord, PublicCoachAccess } from "@/types";
 
 type Props = {
   puzzleId: string;
@@ -25,7 +30,7 @@ type Props = {
 
 type CoachError =
   | { kind: CoachErrorCode }
-  | { kind: "generic"; message: string }
+  | { kind: "generic"; message: string; partial?: string }
   // The message never reached the model, so there is nothing to retry —
   // the user has to edit the text first.
   | { kind: "blocked"; message: string };
@@ -39,47 +44,80 @@ type CoachUsageSnapshot = {
 const PERSONA_SWITCH_DELAY_MS = 300;
 const LOW_QUOTA_THRESHOLD = 2;
 
-const historyKey = (puzzleId: string, locale: Locale, personaId: string) =>
-  `go-daily.coach.${puzzleId}.${locale}.${personaId}`;
-
 function timestampMs(): number {
   return Date.now();
 }
 
-export function CoachDialogue({
-  puzzleId,
-  userMove,
-  coachAccess,
-  suggestedPrompts = [],
-  suggestedPromptSource = "result",
-}: Props) {
+function loadHistory(key: string | null): CoachMessage[] {
+  if (!key) return [];
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    if (!raw) return [];
+    const saved: unknown = JSON.parse(raw);
+    if (!Array.isArray(saved) || saved.length % 2 !== 0) return [];
+    return saved.every(
+      (message, i) =>
+        message?.role === (i % 2 ? "assistant" : "user") &&
+        typeof message.content === "string" &&
+        Number.isFinite(message.ts),
+    )
+      ? saved
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function CoachDialogue(props: Props) {
   const { t, locale } = useLocale();
-  const pathname = usePathname();
-  const { user } = useCurrentUser();
+  const { user, loading, error } = useCurrentUser();
+  if (loading) {
+    return (
+      <section data-coach-section role="status" className="p-4 text-sm text-white/60">
+        {t.result.coachStatusLoading}
+      </section>
+    );
+  }
+
+  // The old keys have no owner. Never load or migrate them to a new account.
+  // If auth is unavailable, allow the existing guest experience in memory
+  // without reading from or writing to any account or guest storage.
+  const ephemeral = !user && !!error;
+  const sessionKey = JSON.stringify([user?.id ?? null, props.puzzleId, locale, ephemeral]);
+  return (
+    <CoachSession
+      key={sessionKey}
+      {...props}
+      sessionKey={ephemeral ? null : sessionKey}
+      isGuest={!user}
+    />
+  );
+}
+
+function CoachSession({
+  sessionKey,
+  isGuest,
+  ...props
+}: Props & { sessionKey: string | null; isGuest: boolean }) {
+  const { t, locale } = useLocale();
+  const { coachAccess, suggestedPromptSource = "result" } = props;
   const [personaId, setPersonaId] = useState<PersonaId>(DEFAULT_PERSONA.id);
-  const [messages, setMessages] = useState<CoachMessage[]>([]);
-  const [input, setInput] = useState("");
-  const [pending, setPending] = useState(false);
-  const [streamingContent, setStreamingContent] = useState("");
-  const [error, setError] = useState<CoachError | null>(null);
   const [switching, setSwitching] = useState(false);
   const [quotaState, setQuotaState] = useState<CoachQuotaState>(
     coachAccess?.capabilities.fullCoach ? "checking" : "unknown",
   );
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const prevPersonaRef = useRef(personaId);
   const openedTrackedRef = useRef(false);
   const quotaTrackedRef = useRef<CoachQuotaState | null>(null);
   const canUseCoach = coachAccess?.capabilities.fullCoach ?? true;
   const contentTier = coachAccess?.contentTier ?? "coach-ready";
-  const suggestedQuestions = buildSuggestedQuestions({
-    result: t.result,
-    coachAccess,
-    suggestedPrompts,
-  });
   const capabilityText = getCapabilityText(t.result, coachAccess);
   const quotaText = getQuotaText(t.result, quotaState, canUseCoach);
-  const restrictedText = getRestrictedText(t.result, coachAccess);
+
+  useEffect(() => {
+    if (!switching) return;
+    const timer = setTimeout(() => setSwitching(false), PERSONA_SWITCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [personaId, switching]);
 
   useEffect(() => {
     if (openedTrackedRef.current) return;
@@ -91,70 +129,6 @@ export function CoachDialogue({
     });
   }, [contentTier, locale, suggestedPromptSource]);
 
-  // Load any saved conversation for this puzzle+locale from sessionStorage.
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const isPersonaSwitch = prevPersonaRef.current !== personaId;
-    prevPersonaRef.current = personaId;
-    if (isPersonaSwitch) setSwitching(true);
-    try {
-      const raw = window.sessionStorage.getItem(historyKey(puzzleId, locale, personaId));
-      if (raw) {
-        const parsed = JSON.parse(raw) as CoachMessage[];
-        // Hydrating from sessionStorage on mount.
-        // eslint-disable-next-line react-hooks/set-state-in-effect
-        if (Array.isArray(parsed)) setMessages(parsed);
-      } else {
-        setMessages([]);
-      }
-    } catch {
-      setMessages([]);
-    }
-    if (isPersonaSwitch) {
-      // Brief delay so the loading skeleton is visible even when hydration is instant.
-      setTimeout(() => setSwitching(false), PERSONA_SWITCH_DELAY_MS);
-    }
-  }, [puzzleId, locale, personaId]);
-
-  // Persist on change.
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      window.sessionStorage.setItem(
-        historyKey(puzzleId, locale, personaId),
-        JSON.stringify(messages),
-      );
-    } catch (e) {
-      console.warn("[coach] failed to persist history:", e);
-    }
-  }, [messages, puzzleId, locale, personaId]);
-
-  // Auto-scroll to the newest content. During streaming we follow instantly:
-  // a smooth scroll would be restarted on every token and visibly stutter.
-  // Smooth scrolling is reserved for finalized messages, and skipped when the
-  // user prefers reduced motion.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const isStreaming = pending || streamingContent.length > 0;
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    el.scrollTo({
-      top: el.scrollHeight,
-      behavior: isStreaming || prefersReducedMotion ? "auto" : "smooth",
-    });
-  }, [messages.length, pending, streamingContent]);
-
-  // AbortController to cancel in-flight requests on unmount or locale change.
-  const abortRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-    };
-  }, []);
-
   useEffect(() => {
     if (!coachAccess || !canUseCoach) return;
 
@@ -164,7 +138,7 @@ export function CoachDialogue({
       try {
         const headers: Record<string, string> = {};
         const deviceId = getOrCreateDeviceId();
-        headers[user ? "x-go-daily-device-id" : "x-go-daily-guest-device-id"] = deviceId;
+        headers[isGuest ? "x-go-daily-guest-device-id" : "x-go-daily-device-id"] = deviceId;
         const res = await fetch("/api/coach", {
           method: "GET",
           credentials: "include",
@@ -194,7 +168,7 @@ export function CoachDialogue({
 
     void loadCoachUsage();
     return () => controller.abort();
-  }, [coachAccess, canUseCoach, user]);
+  }, [coachAccess, canUseCoach, isGuest]);
 
   useEffect(() => {
     if (!canUseCoach || quotaState === "checking" || quotaTrackedRef.current === quotaState) return;
@@ -206,250 +180,6 @@ export function CoachDialogue({
       result: quotaState as CoachQuotaAnalyticsState,
     });
   }, [canUseCoach, contentTier, locale, quotaState, suggestedPromptSource]);
-
-  type ReplyOutcome = "ok" | "rejected" | "failed";
-
-  async function requestReply(
-    historyForApi: CoachMessage[],
-    promptSource: "result" | "onboarding_result" | "composer",
-  ): Promise<ReplyOutcome> {
-    if (!canUseCoach) return "failed";
-    // Cancel any previous in-flight request.
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setPending(true);
-    setStreamingContent("");
-    setError(null);
-    let fullContent = "";
-    try {
-      const headers: Record<string, string> = {
-        "content-type": "application/json",
-      };
-      const deviceId = getOrCreateDeviceId();
-      headers[user ? "x-go-daily-device-id" : "x-go-daily-guest-device-id"] = deviceId;
-      const res = await fetch("/api/coach", {
-        method: "POST",
-        credentials: "include",
-        cache: "no-store",
-        headers,
-        body: JSON.stringify({
-          puzzleId,
-          locale,
-          userMove,
-          personaId,
-          history: historyForApi,
-        }),
-        signal: controller.signal,
-      });
-
-      // Non-200 means JSON error (auth/validation/quota) — not SSE
-      if (!res.ok) {
-        const data = (await res.json()) as { error?: string; code?: string };
-        if (isGuardRejectionCode(data.code)) {
-          track("coach_error_shown", {
-            locale,
-            source: promptSource,
-            contentTier,
-            result: data.code,
-          });
-          setError({
-            kind: "blocked",
-            message:
-              data.code === GUARD_REJECTION_CODES.MESSAGE_TOO_LONG
-                ? t.result.coachErrorTooLong
-                : t.result.coachErrorUnsafe,
-          });
-          return "rejected";
-        }
-        if (isCoachErrorCode(data.code)) {
-          track("coach_error_shown", {
-            locale,
-            source: promptSource,
-            contentTier,
-            result: data.code,
-          });
-          setError({ kind: data.code });
-        } else {
-          track("coach_error_shown", {
-            locale,
-            source: promptSource,
-            contentTier,
-            result: "generic",
-          });
-          setError({
-            kind: "generic",
-            message: data.error ?? `Request failed (${res.status})`,
-          });
-        }
-        return "failed";
-      }
-
-      // Read SSE stream
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error(t.result.coachErrorNoResponse);
-      const decoder = new TextDecoder();
-      let buffer = "";
-      // The server sends `done` and then keeps the connection open briefly
-      // while it records analytics, so the reply is complete at `done`, not
-      // when the stream ends. Stop reading there; the server closes on its own.
-      let receivedDone = false;
-
-      const processLine = (line: string) => {
-        if (!line.startsWith("data: ")) return;
-        try {
-          const evt = JSON.parse(line.slice(6)) as {
-            delta?: string;
-            done?: boolean;
-            usage?: CoachUsageSnapshot;
-            error?: string;
-          };
-          if (evt.done) {
-            receivedDone = true;
-            if (evt.usage) setQuotaState(getQuotaStateFromUsage(evt.usage));
-          }
-          if (evt.error) {
-            const errorMessages: Record<string, string> = {
-              timeout: t.result.coachErrorTimeout,
-              rate_limit: t.result.coachErrorRateLimit,
-              auth_error: t.result.coachErrorAuth,
-              empty_reply: t.result.coachErrorEmpty,
-            };
-            track("coach_error_shown", {
-              locale,
-              source: promptSource,
-              contentTier,
-              result: "stream_error",
-            });
-            throw new Error(errorMessages[evt.error] ?? t.result.coachErrorTemporary);
-          }
-          if (evt.delta) {
-            fullContent += evt.delta;
-            setStreamingContent(fullContent);
-          }
-        } catch (e) {
-          if (e instanceof Error && e.message !== "Ignore") throw e;
-          // Ignore malformed SSE lines
-        }
-      };
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-
-          // Process complete SSE lines
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? ""; // Keep incomplete line in buffer
-
-          for (const line of lines) {
-            processLine(line);
-          }
-          if (receivedDone) break;
-        }
-
-        // Process any residual content in the buffer (e.g. proxy stripped trailing newline)
-        if (!receivedDone && buffer.trim()) {
-          for (const line of buffer.split("\n")) {
-            processLine(line);
-          }
-        }
-      } catch (e) {
-        if (e instanceof Error) {
-          setError({ kind: "generic", message: e.message });
-          return "failed";
-        }
-        throw e;
-      }
-
-      if (!fullContent) {
-        track("coach_error_shown", {
-          locale,
-          source: promptSource,
-          contentTier,
-          result: "empty_response",
-        });
-        setError({ kind: "generic", message: t.result.coachErrorEmpty });
-        return "failed";
-      }
-
-      const reply = fullContent.trim();
-      setMessages((prev) => [...prev, { role: "assistant", content: reply, ts: Date.now() }]);
-      track("coach_response_completed", {
-        locale,
-        source: promptSource,
-        contentTier,
-        result: "completed",
-      });
-      setStreamingContent("");
-      return "ok";
-    } catch (e) {
-      // Ignore abort errors from locale change / unmount.
-      if (e instanceof DOMException && e.name === "AbortError") return "failed";
-      console.error("[coach] request failed", e);
-      track("coach_error_shown", {
-        locale,
-        source: promptSource,
-        contentTier,
-        result: "generic",
-      });
-      setError({
-        kind: "generic",
-        message: e instanceof Error ? e.message : t.result.coachErrorNetwork,
-      });
-      return "failed";
-    } finally {
-      setPending(false);
-      // Don't clear streamingContent here — let the error handler or success
-      // path manage it. Only clear if nothing was streamed (e.g. early abort).
-      if (!fullContent) setStreamingContent("");
-    }
-  }
-
-  const sendText = async (text: string, promptKey = "freeform") => {
-    const normalizedText = text.trim();
-    if (!normalizedText || pending || !canUseCoach) return;
-    const promptSource = promptKey === "freeform" ? "composer" : suggestedPromptSource;
-    track("coach_prompt_clicked", {
-      locale,
-      source: promptSource,
-      contentTier,
-      promptKey,
-    });
-    const next: CoachMessage[] = [
-      ...messages,
-      { role: "user", content: normalizedText, ts: timestampMs() },
-    ];
-    setMessages(next);
-    setInput("");
-    const outcome = await requestReply(next, promptSource);
-    if (outcome === "rejected") {
-      // The server refused this message, and every later request would resend
-      // it as history — leaving the conversation permanently stuck. Drop the
-      // optimistic bubble and hand the text back so it can be reworded.
-      setMessages(messages);
-      setInput((current) => (current ? current : normalizedText));
-    }
-  };
-
-  const send = async () => {
-    const text = input.trim();
-    if (!text || pending || !canUseCoach) return;
-    await sendText(text);
-  };
-
-  const sendSuggestedPrompt = async (prompt: string, index: number) => {
-    const promptKey = `suggested_${index}`;
-    await sendText(prompt, promptKey);
-  };
-
-  const retry = async () => {
-    if (pending || !canUseCoach) return;
-    setError(null);
-    await requestReply(messages, "composer");
-  };
 
   return (
     <section
@@ -476,11 +206,353 @@ export function CoachDialogue({
         {canUseCoach && (
           <CoachPersonaSelector
             selectedId={personaId}
-            onSelect={(id: PersonaId) => setPersonaId(id)}
+            onSelect={(id) => {
+              if (id === personaId) return;
+              setSwitching(true);
+              setPersonaId(id);
+            }}
           />
         )}
       </header>
 
+      <CoachThread
+        {...props}
+        key={personaId}
+        historyKey={sessionKey && `go-daily.coach.v2.${sessionKey}.${personaId}`}
+        personaId={personaId}
+        isGuest={isGuest}
+        switching={switching}
+        setQuotaState={setQuotaState}
+      />
+    </section>
+  );
+}
+
+function CoachThread({
+  puzzleId,
+  userMove,
+  coachAccess,
+  suggestedPrompts = [],
+  suggestedPromptSource = "result",
+  historyKey,
+  personaId,
+  isGuest,
+  switching,
+  setQuotaState,
+}: Props & {
+  historyKey: string | null;
+  personaId: PersonaId;
+  isGuest: boolean;
+  switching: boolean;
+  setQuotaState: (state: CoachQuotaState) => void;
+}) {
+  const { t, locale } = useLocale();
+  const pathname = usePathname();
+  const [messages, setMessages] = useState(() => loadHistory(historyKey));
+  const [input, setInput] = useState("");
+  const [pending, setPending] = useState(false);
+  const [streamingContent, setStreamingContent] = useState("");
+  const [error, setError] = useState<CoachError | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const canUseCoach = coachAccess?.capabilities.fullCoach ?? true;
+  const contentTier = coachAccess?.contentTier ?? "coach-ready";
+  const suggestedQuestions = buildSuggestedQuestions({
+    result: t.result,
+    coachAccess,
+    suggestedPrompts,
+  });
+  const restrictedText = getRestrictedText(t.result, coachAccess);
+
+  // Auto-scroll to the newest content. During streaming we follow instantly:
+  // a smooth scroll would be restarted on every token and visibly stutter.
+  // Smooth scrolling is reserved for finalized messages, and skipped when the
+  // user prefers reduced motion.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const isStreaming = pending || streamingContent.length > 0;
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: isStreaming || prefersReducedMotion ? "auto" : "smooth",
+    });
+  }, [messages.length, pending, streamingContent]);
+
+  // Every identity, puzzle, locale and mentor owns a separate thread.
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      const current = abortRef.current;
+      abortRef.current = null;
+      current?.abort();
+    };
+  }, []);
+
+  async function requestReply(
+    history: CoachMessage[],
+    promptSource: "result" | "onboarding_result" | "composer",
+  ) {
+    if (!canUseCoach || abortRef.current) return;
+    const question = history.at(-1);
+    if (question?.role !== "user") return;
+
+    const rejectQuestion = (code: GuardRejectionCode) => {
+      track("coach_error_shown", { locale, source: promptSource, contentTier, result: code });
+      setError({
+        kind: "blocked",
+        message:
+          code === GUARD_REJECTION_CODES.MESSAGE_TOO_LONG
+            ? t.result.coachErrorTooLong
+            : t.result.coachErrorUnsafe,
+      });
+      // Remove the refused question, including on a manual retry.
+      setMessages(history.slice(0, -1));
+      setInput((current) => current || question.content);
+    };
+
+    const body = prepareCoachRequest({ puzzleId, locale, userMove, personaId, history });
+    if (body === null) return rejectQuestion(GUARD_REJECTION_CODES.MESSAGE_TOO_LONG);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setPending(true);
+    setStreamingContent("");
+    setError(null);
+    let fullContent = "";
+    try {
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+      };
+      const deviceId = getOrCreateDeviceId();
+      headers[isGuest ? "x-go-daily-guest-device-id" : "x-go-daily-device-id"] = deviceId;
+      const res = await fetch("/api/coach", {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        headers,
+        body,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) {
+        void res.body?.cancel().catch(() => {});
+        return;
+      }
+
+      if (!res.ok) {
+        if (res.status === 413) return rejectQuestion(GUARD_REJECTION_CODES.MESSAGE_TOO_LONG);
+        const data = (await res.json()) as { error?: string; code?: string };
+        if (controller.signal.aborted) return;
+        if (isGuardRejectionCode(data.code)) return rejectQuestion(data.code);
+        if (isCoachErrorCode(data.code)) {
+          track("coach_error_shown", {
+            locale,
+            source: promptSource,
+            contentTier,
+            result: data.code,
+          });
+          setError({ kind: data.code });
+        } else {
+          track("coach_error_shown", {
+            locale,
+            source: promptSource,
+            contentTier,
+            result: "generic",
+          });
+          setError({
+            kind: "generic",
+            message: data.error ?? `Request failed (${res.status})`,
+          });
+        }
+        return;
+      }
+
+      // Read SSE stream
+      const reader = res.body?.getReader();
+      if (!reader) {
+        track("coach_error_shown", {
+          locale,
+          source: promptSource,
+          contentTier,
+          result: "generic",
+        });
+        setError({ kind: "generic", message: t.result.coachErrorNoResponse });
+        return;
+      }
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      let buffer = "";
+      // At done the server may still be flushing analytics. Leave a successful
+      // stream alone, but explicitly cancel a broken or superseded reader.
+      let receivedDone = false;
+      let streamError: string | undefined;
+      const cancelReader = () => void reader.cancel().catch(() => {});
+      controller.signal.addEventListener("abort", cancelReader, { once: true });
+
+      const processLine = (line: string) => {
+        if (!line.trim() || line.startsWith(":")) return;
+        if (!line.startsWith("data:")) throw new Error("Invalid coach event");
+        const evt = JSON.parse(line.slice(5)) as {
+          delta?: string;
+          done?: boolean;
+          usage?: CoachUsageSnapshot;
+          error?: string;
+        };
+        if (evt.error !== undefined) {
+          const errors: Record<string, string> = {
+            timeout: t.result.coachErrorTimeout,
+            rate_limit: t.result.coachErrorRateLimit,
+            auth_error: t.result.coachErrorAuth,
+            empty_reply: t.result.coachErrorEmpty,
+          };
+          streamError = Object.hasOwn(errors, evt.error)
+            ? errors[evt.error]
+            : t.result.coachErrorTemporary;
+          throw new Error("Coach stream error");
+        }
+        if (evt.done === true && evt.delta === undefined) {
+          receivedDone = true;
+          if (evt.usage) setQuotaState(getQuotaStateFromUsage(evt.usage));
+          return;
+        }
+        if (typeof evt.delta !== "string" || evt.done !== undefined) {
+          throw new Error("Invalid coach delta");
+        }
+        fullContent += evt.delta;
+        setStreamingContent(fullContent);
+      };
+
+      try {
+        while (!receivedDone) {
+          const { done, value } = await reader.read();
+          if (controller.signal.aborted) return;
+          if (done) {
+            // A proxy can strip the final newline, but never omit the terminal event.
+            processLine(buffer + decoder.decode());
+            if (!receivedDone) throw new Error("Incomplete coach stream");
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            processLine(line);
+            if (receivedDone) break;
+          }
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        controller.abort();
+        track("coach_error_shown", {
+          locale,
+          source: promptSource,
+          contentTier,
+          result: "stream_error",
+        });
+        setError({
+          kind: "generic",
+          message: streamError ?? t.result.coachErrorNetwork,
+          partial: fullContent.trim(),
+        });
+        return;
+      } finally {
+        controller.signal.removeEventListener("abort", cancelReader);
+        reader.releaseLock();
+      }
+
+      if (!fullContent.trim()) {
+        track("coach_error_shown", {
+          locale,
+          source: promptSource,
+          contentTier,
+          result: "empty_response",
+        });
+        setError({ kind: "generic", message: t.result.coachErrorEmpty });
+        return;
+      }
+
+      const reply = fullContent.trim();
+      const completed: CoachMessage[] = [
+        ...history,
+        { role: "assistant", content: reply, ts: timestampMs() },
+      ];
+      setMessages(completed);
+      try {
+        if (historyKey) window.sessionStorage.setItem(historyKey, JSON.stringify(completed));
+      } catch {
+        console.warn("[coach] failed to persist history");
+      }
+      track("coach_response_completed", {
+        locale,
+        source: promptSource,
+        contentTier,
+        result: "completed",
+      });
+    } catch {
+      if (controller.signal.aborted) return;
+      console.error("[coach] request failed");
+      track("coach_error_shown", {
+        locale,
+        source: promptSource,
+        contentTier,
+        result: "generic",
+      });
+      setError({
+        kind: "generic",
+        message: t.result.coachErrorNetwork,
+      });
+      return;
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setPending(false);
+        setStreamingContent("");
+      }
+    }
+  }
+
+  const sendText = async (text: string, promptKey = "freeform") => {
+    const normalizedText = text.trim();
+    if (!normalizedText || pending || !canUseCoach) return;
+    const promptSource = promptKey === "freeform" ? "composer" : suggestedPromptSource;
+    track("coach_prompt_clicked", {
+      locale,
+      source: promptSource,
+      contentTier,
+      promptKey,
+    });
+    // A failed question remains visible for manual retry only. Never send it
+    // with a different question or persist it as a completed turn.
+    const completed = messages.at(-1)?.role === "user" ? messages.slice(0, -1) : messages;
+    const next: CoachMessage[] = [
+      ...completed,
+      { role: "user", content: normalizedText, ts: timestampMs() },
+    ];
+    setMessages(next);
+    setInput("");
+    await requestReply(next, promptSource);
+  };
+
+  const send = async () => {
+    const text = input.trim();
+    if (!text || pending || !canUseCoach) return;
+    await sendText(text);
+  };
+
+  const sendSuggestedPrompt = async (prompt: string, index: number) => {
+    const promptKey = `suggested_${index}`;
+    await sendText(prompt, promptKey);
+  };
+
+  const retry = async () => {
+    if (pending || !canUseCoach) return;
+    setError(null);
+    await requestReply(messages, "composer");
+  };
+
+  return (
+    <>
       <div
         ref={scrollRef}
         className="max-h-[420px] overflow-y-auto px-4 py-4 flex flex-col gap-3"
@@ -563,12 +635,18 @@ export function CoachDialogue({
             <span>{error.message}</span>
           </div>
         )}
+        {error?.kind === "generic" && error.partial && (
+          <p className="whitespace-pre-wrap wrap-anywhere text-sm text-white/85">{error.partial}</p>
+        )}
         {error?.kind === "generic" && (
           <div
             className="flex items-center gap-2 text-sm text-[color:var(--color-warn)]"
             role="alert"
           >
-            <span>{error.message}</span>
+            <span>
+              {error.message}
+              {error.partial && ` ${t.result.coachIncomplete}`}
+            </span>
             <button
               type="button"
               onClick={retry}
@@ -580,7 +658,7 @@ export function CoachDialogue({
           </div>
         )}
         {error && error.kind !== "generic" && error.kind !== "blocked" && (
-          <CoachLimitCard kind={error.kind} pathname={pathname} isGuest={!user} />
+          <CoachLimitCard kind={error.kind} pathname={pathname} isGuest={isGuest} />
         )}
       </div>
 
@@ -609,7 +687,7 @@ export function CoachDialogue({
           {t.result.send}
         </button>
       </div>
-    </section>
+    </>
   );
 }
 
@@ -693,11 +771,19 @@ function CoachLimitCard({
 }) {
   const { t } = useLocale();
 
+  if (kind === "coach_unavailable" || kind === "quota_write_failed") {
+    return (
+      <p role="alert" className="text-sm text-[color:var(--color-warn)]">
+        {kind === "coach_unavailable" ? t.result.coachLimited : t.result.coachErrorTemporary}
+      </p>
+    );
+  }
+
   const body =
     kind === "login_required"
       ? t.result.coachGuestLocked
       : kind === "device_limit"
-        ? t.result.coachDeviceLimit
+        ? t.auth.session.deviceLimitBody
         : isGuest && kind === "daily_limit_reached"
           ? t.result.coachGuestDailyLimit
           : isGuest && kind === "monthly_limit_reached"
@@ -712,7 +798,9 @@ function CoachLimitCard({
     ? t.result.coachSignUpCta
     : isLogin
       ? t.result.coachSignInCta
-      : t.result.coachUpgradeCta;
+      : kind === "device_limit"
+        ? t.pricing.seePlans
+        : t.result.coachUpgradeCta;
   const href =
     showSignup || isLogin
       ? `/login${pathname ? `?next=${encodeURIComponent(pathname)}` : ""}`

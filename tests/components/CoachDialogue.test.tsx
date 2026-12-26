@@ -1,8 +1,10 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
 
 import { CoachDialogue } from "@/components/CoachDialogue";
+import { COACH_MAX_BODY_BYTES } from "@/lib/coach/coachRequest";
 import { LocaleProvider } from "@/lib/i18n/i18n";
+import type { CoachMessage, Locale } from "@/types";
 
 const trackMock = vi.hoisted(() => vi.fn());
 
@@ -15,13 +17,20 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
 }));
 
-vi.mock("@/lib/auth/auth", () => ({
-  useCurrentUser: () => ({ user: { id: "test-user" }, loading: false, error: null }),
+const auth = vi.hoisted(() => ({
+  user: { id: "test-user" } as { id: string } | null,
+  loading: false,
+  error: null as Error | null,
 }));
+vi.mock("@/lib/auth/auth", () => ({ useCurrentUser: () => auth }));
 
 vi.mock("@/lib/auth/deviceId", () => ({
   getOrCreateDeviceId: () => "test-device-id",
 }));
+
+function completedStream(reply: string) {
+  return new Response(`data: ${JSON.stringify({ delta: reply })}\n\ndata: {"done":true}\n\n`);
+}
 
 const coachReadyAccess = {
   available: true,
@@ -69,6 +78,10 @@ describe("CoachDialogue", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => completedStream("answer")),
+    );
     trackMock.mockReset();
     sessionStorage.clear();
   });
@@ -239,6 +252,7 @@ describe("CoachDialogue", () => {
             controller.enqueue(
               encoder.encode(`data: ${JSON.stringify({ delta: "Coach reply" })}\n\n`),
             );
+            controller.enqueue(encoder.encode('data: {"done":true}\n\n'));
             controller.close();
           },
         });
@@ -396,6 +410,8 @@ describe("CoachDialogue", () => {
             controller.enqueue(
               encoder.encode(`data: ${JSON.stringify({ delta: "Suggested reply" })}\n\n`),
             );
+            // A proxy may remove the final newline, but the terminal event is required.
+            controller.enqueue(encoder.encode('data: {"done":true}'));
             controller.close();
           },
         });
@@ -426,6 +442,7 @@ describe("CoachDialogue", () => {
       source: "onboarding_result",
       contentTier: "coach-ready",
     });
+    expect(trackMock).toHaveBeenCalledWith("coach_response_completed", expect.anything());
   });
 });
 
@@ -451,7 +468,21 @@ describe("CoachDialogue — error-code routing", () => {
     sessionStorage.clear();
   });
 
-  it("renders the upgrade CTA and fires coach_error_shown for device_limit", async () => {
+  it.each([
+    ["coach_unavailable", /这道题暂不提供/],
+    ["quota_write_failed", /AI 教练暂时不可用/],
+  ] as const)(
+    "does not claim a monthly limit or offer an upgrade for %s",
+    async (code, message) => {
+      vi.stubGlobal("fetch", async () => Response.json({ code }, { status: 403 }));
+      renderWithLocale();
+      await triggerSend();
+      expect(await screen.findByRole("alert")).toHaveTextContent(message);
+      expect(screen.queryByRole("link", { name: /升级到 Pro/ })).toBeNull();
+    },
+  );
+
+  it("links to plan details without assuming a free account for device_limit", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
@@ -468,10 +499,10 @@ describe("CoachDialogue — error-code routing", () => {
     await triggerSend();
 
     await waitFor(() => {
-      expect(screen.getByText(/同一时间只支持 1 台设备/)).toBeInTheDocument();
+      expect(screen.getByText(/设备名额已满/)).toBeInTheDocument();
     });
 
-    const link = screen.getByRole("link", { name: /升级到 Pro/ });
+    const link = screen.getByRole("link", { name: "查看套餐" });
     expect(link.getAttribute("href")).toBe("/zh/pricing");
     expect(trackMock).toHaveBeenCalledWith("coach_error_shown", {
       locale: "zh",
@@ -649,6 +680,26 @@ describe("CoachDialogue — error-code routing", () => {
     expect(callCount).toBe(2);
   });
 
+  it.each([
+    ["a truncated reply", 'data: {"delta":"half a move"}\n\n'],
+    ["a malformed event", 'data: {"delta":\n\n'],
+  ])("offers a retry instead of recording a completed answer for %s", async (_case, body) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body)),
+    );
+    renderWithLocale();
+    await triggerSend();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/网络请求失败/);
+    if (_case === "a truncated reply") {
+      expect(screen.getByText("half a move")).toBeVisible();
+      expect(screen.getByRole("alert")).toHaveTextContent(/重新提问会再使用一次额度/);
+    }
+    expect(screen.getByRole("button", { name: /重试/ })).toBeEnabled();
+    expect(trackMock).not.toHaveBeenCalledWith("coach_response_completed", expect.anything());
+  });
+
   it("shows empty reply error when stream finishes with no content", async () => {
     vi.stubGlobal(
       "fetch",
@@ -696,4 +747,308 @@ describe("CoachDialogue — error-code routing", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(/响应超时/);
     });
   });
+});
+
+describe("CoachDialogue session boundaries", () => {
+  const saved = new Map<string, string>();
+  const read = vi.fn((key: string) => saved.get(key) ?? null);
+  const write = vi.fn((key: string, value: string) => saved.set(key, value));
+  const request = vi.fn<typeof fetch>();
+  const legacyKey = "go-daily.coach.fixture.zh.still-water";
+
+  function dialogue(puzzleId = "fixture", locale: Locale = "zh") {
+    return (
+      <LocaleProvider initialLocale={locale}>
+        <CoachDialogue puzzleId={puzzleId} userMove={{ x: 3, y: 3 }} />
+      </LocaleProvider>
+    );
+  }
+
+  function submit(text: string) {
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: text } });
+    fireEvent.keyDown(input, { key: "Enter" });
+  }
+
+  function posted(index: number) {
+    return JSON.parse(String(request.mock.calls[index][1]?.body)) as { history: CoachMessage[] };
+  }
+
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    auth.user = { id: "viewer-a" };
+    auth.loading = false;
+    auth.error = null;
+    saved.clear();
+    read.mockClear();
+    write.mockClear();
+    trackMock.mockReset();
+    request.mockReset().mockImplementation(async () => completedStream("answer"));
+    vi.stubGlobal("sessionStorage", { getItem: read, setItem: write });
+    vi.stubGlobal("fetch", request);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    auth.user = { id: "test-user" };
+    auth.loading = false;
+    auth.error = null;
+  });
+
+  it("waits for a resolved session and never reads or reassigns an unowned conversation", () => {
+    const legacy = JSON.stringify([
+      { role: "user", content: "legacy", ts: 1 },
+      { role: "assistant", content: "legacy answer", ts: 2 },
+    ]);
+    saved.set(legacyKey, legacy);
+    auth.loading = true;
+    auth.user = null;
+    const { rerender } = render(dialogue());
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+
+    auth.loading = false;
+    rerender(dialogue());
+    expect(screen.getByRole("textbox")).toBeEnabled();
+    expect(screen.queryByText("legacy")).toBeNull();
+    expect(read).not.toHaveBeenCalledWith(legacyKey);
+    expect(write).not.toHaveBeenCalled();
+    expect(saved.get(legacyKey)).toBe(legacy);
+  });
+
+  it("keeps an unavailable auth session in memory without mixing it with a known guest", async () => {
+    auth.user = null;
+    auth.error = new Error("auth unavailable");
+    const { rerender } = render(dialogue());
+    submit("in memory");
+    await screen.findByText("answer");
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    auth.error = null;
+    rerender(dialogue());
+    expect(screen.queryByText("in memory")).toBeNull();
+    submit("guest");
+    await waitFor(() => expect(write).toHaveBeenCalledOnce());
+    expect(posted(1).history.map((m) => m.content)).toEqual(["guest"]);
+  });
+
+  it("isolates display, drafts, stored turns and outgoing prompts across two accounts and a guest", async () => {
+    const { rerender } = render(dialogue());
+    submit("question A");
+    await waitFor(() => expect(write).toHaveBeenCalledOnce());
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "draft A" } });
+
+    auth.user = { id: "viewer-b" };
+    rerender(dialogue());
+    expect(screen.queryByText("question A")).toBeNull();
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    submit("question B");
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+    expect(posted(1).history.map((m) => m.content)).toEqual(["question B"]);
+
+    auth.user = null;
+    rerender(dialogue());
+    expect(screen.queryByText("question B")).toBeNull();
+    submit("guest question");
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(3));
+    expect(posted(2).history.map((m) => m.content)).toEqual(["guest question"]);
+    expect(request.mock.calls[2][1]?.headers).toEqual(
+      expect.objectContaining({ "x-go-daily-guest-device-id": "test-device-id" }),
+    );
+    expect(saved.size).toBe(3);
+
+    auth.user = { id: "viewer-a" };
+    rerender(dialogue());
+    expect(screen.getByText("question A")).toBeInTheDocument();
+    expect(screen.queryByText("question B")).toBeNull();
+    expect(screen.queryByText("guest question")).toBeNull();
+    expect(write).toHaveBeenCalledTimes(3);
+    submit("follow-up");
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(4));
+    expect(posted(3).history.map((m) => m.content)).toEqual(["question A", "answer", "follow-up"]);
+  });
+
+  it.each(["viewer", "puzzle", "locale", "mentor"])(
+    "cancels the old reader on a %s switch",
+    async (kind) => {
+      const cancelled = vi.fn();
+      request.mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('data: {"delta":"unfinished"}\n\n'));
+            },
+            cancel: cancelled,
+          }),
+        ),
+      );
+      const { rerender } = render(dialogue());
+      submit("first prompt");
+      expect(await screen.findByText("unfinished")).toBeInTheDocument();
+      if (kind === "viewer") {
+        auth.user = { id: "viewer-b" };
+        rerender(dialogue());
+      } else if (kind === "puzzle") {
+        rerender(dialogue("other"));
+      } else if (kind === "locale") {
+        rerender(dialogue("fixture", "en"));
+      } else {
+        const selector = screen.getByRole("button", { name: /选择你的导师/ });
+        expect(selector).toHaveAccessibleName(
+          expect.stringContaining(selector.querySelector("span")!.textContent!),
+        );
+        fireEvent.click(selector);
+        expect(screen.getByRole("button", { pressed: true })).toHaveFocus();
+        fireEvent.click(screen.getByRole("button", { name: /疾风/ }));
+        expect(selector).toHaveFocus();
+      }
+
+      await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled());
+      expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect(cancelled).toHaveBeenCalledOnce();
+      expect(screen.queryByText("unfinished")).toBeNull();
+      expect(screen.queryByText("first prompt")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+      expect(trackMock).not.toHaveBeenCalledWith("coach_response_completed", expect.anything());
+
+      submit("next prompt");
+      await waitFor(() => expect(write).toHaveBeenCalledOnce());
+      expect(posted(1).history.map((m) => m.content)).toEqual(["next prompt"]);
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("discards a late completed response even if fetch ignored the old abort signal", async () => {
+    const late = Promise.withResolvers<Response>();
+    request.mockReturnValueOnce(late.promise);
+    const { rerender } = render(dialogue());
+    submit("A");
+    auth.user = { id: "viewer-b" };
+    rerender(dialogue());
+    await act(async () => late.resolve(completedStream("late reply")));
+    expect(write).not.toHaveBeenCalled();
+    expect(trackMock).not.toHaveBeenCalledWith("coach_response_completed", expect.anything());
+    expect(screen.queryByText("late reply")).toBeNull();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("trims long POSTs without shortening the visible or restored conversation", async () => {
+    const longReply = "棋".repeat(1700);
+    request.mockImplementation(async () => completedStream(longReply));
+    const { unmount } = render(dialogue());
+    for (let i = 1; i <= 4; i++) {
+      submit("prompt " + i);
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(i));
+    }
+    expect(posted(3).history.map((m) => m.content)).toEqual(["prompt 3", longReply, "prompt 4"]);
+    for (const [, init] of request.mock.calls) {
+      expect(new TextEncoder().encode(String(init?.body)).byteLength).toBeLessThanOrEqual(
+        COACH_MAX_BODY_BYTES,
+      );
+    }
+    unmount();
+    render(dialogue());
+    expect(screen.getByText("prompt 1")).toBeInTheDocument();
+    expect(screen.getAllByText(longReply)).toHaveLength(4);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("leaves an oversized single question editable and sends only its replacement", async () => {
+    render(dialogue());
+    const question = "棋".repeat(3000);
+    submit(question);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/消息太长/);
+    expect(screen.getByRole("textbox")).toHaveValue(question);
+    expect(screen.queryByRole("button", { name: /重试/ })).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    submit("replacement");
+    await waitFor(() => expect(write).toHaveBeenCalledOnce());
+    expect(posted(0).history.map((m) => m.content)).toEqual(["replacement"]);
+  });
+
+  it("keeps a failed prompt out of later exchanges and restored history", async () => {
+    request.mockResolvedValueOnce(new Response('data: {"delta":"incomplete"}\n\n'));
+    const { unmount } = render(dialogue());
+    submit("failed");
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(write).not.toHaveBeenCalled();
+    submit("replacement");
+    await waitFor(() => expect(write).toHaveBeenCalledOnce());
+    expect(posted(1).history.map((m) => m.content)).toEqual(["replacement"]);
+    unmount();
+    render(dialogue());
+    expect(screen.queryByText("failed")).toBeNull();
+    expect(screen.queryByText("incomplete")).toBeNull();
+    expect(screen.getByText("replacement")).toBeInTheDocument();
+  });
+
+  it("returns a refused manual retry to the composer and never retries it automatically", async () => {
+    request
+      .mockResolvedValueOnce(new Response('data: {"delta":"part"}\n\n'))
+      .mockResolvedValueOnce(new Response(null, { status: 413 }));
+    render(dialogue());
+    submit("edit this");
+    const retry = await screen.findByRole("button", { name: /重试/ });
+    expect(request).toHaveBeenCalledOnce();
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveValue("edit this"));
+    expect(screen.queryByRole("button", { name: /重试/ })).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(/消息太长/);
+    expect(write).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("accepts a split UTF-8 character and preserves the active stream on a session refresh", async () => {
+    const bytes = new TextEncoder().encode('data: {"delta":"棋"}\r\n\r\ndata: {"done":true}');
+    const split = bytes.findIndex((byte) => byte > 127) + 1;
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    request.mockResolvedValueOnce(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            stream = controller;
+            controller.enqueue(bytes.slice(0, split));
+          },
+        }),
+      ),
+    );
+    const { rerender } = render(dialogue());
+    submit("utf8");
+    auth.user = { id: "viewer-a" };
+    rerender(dialogue());
+    stream.enqueue(bytes.slice(split));
+    stream.close();
+    expect(await screen.findByText("棋")).toBeInTheDocument();
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    expect(write).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each(['{"delta":', '{"delta":42}', '{"done":"true"}', "{}"])(
+    "cancels an open reader on a malformed event %s without another POST",
+    async (event) => {
+      const cancelled = vi.fn();
+      request.mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("data: " + event + "\n\n"));
+            },
+            cancel: cancelled,
+          }),
+        ),
+      );
+      render(dialogue());
+      submit("broken stream");
+      expect(await screen.findByRole("alert")).toHaveTextContent(/网络请求失败/);
+      expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect(cancelled).toHaveBeenCalledOnce();
+      expect(request).toHaveBeenCalledOnce();
+      expect(write).not.toHaveBeenCalled();
+      expect(trackMock).not.toHaveBeenCalledWith("coach_response_completed", expect.anything());
+    },
+  );
 });
