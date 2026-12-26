@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 
 import { DifficultyLegend } from "@/components/DifficultyLegend";
 import { LocalizedLink } from "@/components/LocalizedLink";
@@ -252,7 +252,13 @@ export function PuzzleListClient({
   );
 }
 
-function PuzzleCard({ puzzle, status }: { puzzle: PuzzleSummary; status: PuzzleStatus }) {
+const PuzzleCard = memo(function PuzzleCard({
+  puzzle,
+  status,
+}: {
+  puzzle: PuzzleSummary;
+  status: PuzzleStatus;
+}) {
   const { t, locale } = useLocale();
 
   const statusTitle =
@@ -265,6 +271,7 @@ function PuzzleCard({ puzzle, status }: { puzzle: PuzzleSummary; status: PuzzleS
   return (
     <LocalizedLink
       href={`/puzzles/${encodeURIComponent(puzzle.id)}`}
+      prefetch={false}
       className="group relative rounded-xl border border-white/10 bg-white/5 p-4 hover:border-[color:var(--color-accent)]/30 hover:bg-white/10 transition-all"
     >
       {/* Status badge pinned top-right */}
@@ -288,4 +295,4 @@ function PuzzleCard({ puzzle, status }: { puzzle: PuzzleSummary; status: PuzzleS
       </div>
     </LocalizedLink>
   );
-}
+});

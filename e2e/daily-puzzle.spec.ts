@@ -50,6 +50,11 @@ test.describe("daily puzzle", () => {
   test("keeps the puzzle collection browsable", async ({ page }) => {
     const response = await page.goto("/en/puzzles");
     expect(response?.status()).toBe(200);
-    await expect(page.locator("h1")).toBeVisible();
+    // During streaming a hidden Suspense tree can briefly contain a second
+    // copy of the title. Check the one that a visitor can actually reach.
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Library", exact: true }),
+    ).toBeVisible();
+    await expect(page.locator('main a[href*="/puzzles/p-"]').first()).toBeVisible();
   });
 });
