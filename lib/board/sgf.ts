@@ -8,18 +8,20 @@ function sgfToCoord(s: string): Coord {
 }
 
 /**
- * Parse only the main-line move sequence from an SGF string.
- * Ignores branches, comments, and all other properties.
+ * Parse the first game's main line. The demo represents board points only,
+ * so passes and coordinates beyond 19x19 are omitted.
  */
 export function parseSgfMoves(sgf: string): Move[] {
   const moves: Move[] = [];
-  // Match ;B[xx] or ;W[xx] anywhere in the string
-  const re = /;([BW])\[([a-z]{2})\]/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(sgf)) !== null) {
-    const color = m[1] === "B" ? "black" : "white";
-    const coord = sgfToCoord(m[2]);
-    moves.push({ color, coord });
+  // Consume whole property values (including escaped brackets) so comments
+  // cannot introduce moves or prematurely close a variation.
+  const token = /\)|([A-Z]*)\s*\[((?:\\[\s\S]|[^\]\\])*)\]/g;
+  for (const [text, property, point] of sgf.matchAll(token)) {
+    // The first closing parenthesis ends the first path through the game tree.
+    if (text === ")") break;
+    if (property !== "B" && property !== "W") continue;
+    if (!/^[a-s]{2}$/.test(point)) continue;
+    moves.push({ color: property === "B" ? "black" : "white", coord: sgfToCoord(point) });
   }
   return moves;
 }
