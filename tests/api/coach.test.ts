@@ -23,6 +23,7 @@ vi.mock("@/lib/coach/coachAccess", () => ({
 }));
 
 const guestUsageMocks = vi.hoisted(() => ({
+  guestUsageDay: () => "2026-05-31",
   getGuestUsage: vi.fn(),
   checkIpLimit: vi.fn(),
   decrementGuestUsage: vi.fn(),
@@ -891,7 +892,7 @@ describe("/api/coach", () => {
       const events = await readSse(response);
       const doneEvent = events.find((e) => e.done);
       expect(doneEvent).toBeDefined();
-      expect(doneEvent!.usage).toMatchObject({ plan: "free" });
+      expect(doneEvent!.usage).toMatchObject({ plan: "free", dailyUsed: 1, monthlyUsed: 1 });
     });
 
     it("blocks a free user at the device limit with 403 device_limit", async () => {
@@ -1302,8 +1303,28 @@ describe("/api/coach", () => {
       });
     });
 
+    it("does not refund an earlier call if the new charge fails", async () => {
+      guestUsageMocks.tryIncrementGuestUsage.mockRejectedValueOnce(new Error("usage unavailable"));
+      guestUsageMocks.decrementGuestUsage.mockClear();
+      const response = await POST(
+        makeRequest(
+          {
+            puzzleId: "p-00001",
+            locale: "en",
+            userMove: { x: 3, y: 3 },
+            history: [{ role: "user", content: "Why?", ts: 1 }],
+          },
+          { headers: { "x-go-daily-guest-device-id": "guest-123" } },
+        ),
+      );
+      expect(response.status).toBe(502);
+      expect(guestUsageMocks.decrementGuestUsage).not.toHaveBeenCalled();
+      expect(createCompletionMock).not.toHaveBeenCalled();
+    });
+
     it("successfully streams for a guest user within limits", async () => {
       createCompletionMock.mockReturnValue(mockStream("Guest reply"));
+      guestUsageMocks.getGuestUsage.mockClear();
 
       const response = await POST(
         makeRequest(
@@ -1321,7 +1342,18 @@ describe("/api/coach", () => {
       const events = await readSse(response);
       const deltas = events.filter((e) => e.delta).map((e) => e.delta);
       expect(deltas.join("")).toContain("Guest reply");
-      expect(guestUsageMocks.tryIncrementGuestUsage).toHaveBeenCalledWith("guest-123", null);
+      expect(events.find((e) => e.done)?.usage).toMatchObject({
+        dailyUsed: 1,
+        monthlyUsed: 1,
+        dailyRemaining: 4,
+        monthlyRemaining: 19,
+      });
+      expect(guestUsageMocks.getGuestUsage).toHaveBeenCalledOnce();
+      expect(guestUsageMocks.tryIncrementGuestUsage).toHaveBeenCalledWith(
+        "guest-123",
+        null,
+        "2026-05-31",
+      );
       expect(guestUsageMocks.incrementIpCounter).toHaveBeenCalled();
     });
 
@@ -1364,7 +1396,11 @@ describe("/api/coach", () => {
       expect(response.status).toBe(200);
       const events = await readSse(response);
       expect(events).toContainEqual({ error: "upstream_error" });
-      expect(guestUsageMocks.decrementGuestUsage).toHaveBeenCalledWith("guest-123", null);
+      expect(guestUsageMocks.decrementGuestUsage).toHaveBeenCalledWith(
+        "guest-123",
+        null,
+        "2026-05-31",
+      );
     });
 
     // A client that disconnects mid-stream surfaces here the same way: the
@@ -1414,23 +1450,14 @@ describe("/api/coach", () => {
     });
 
     it("rejects guests when the atomic quota check reports a concurrent daily limit hit", async () => {
-      guestUsageMocks.getGuestUsage
-        .mockResolvedValueOnce({
-          dailyLimit: 5,
-          monthlyLimit: 20,
-          dailyUsed: 4,
-          monthlyUsed: 19,
-          dailyRemaining: 1,
-          monthlyRemaining: 1,
-        })
-        .mockResolvedValueOnce({
-          dailyLimit: 5,
-          monthlyLimit: 20,
-          dailyUsed: 5,
-          monthlyUsed: 20,
-          dailyRemaining: 0,
-          monthlyRemaining: 0,
-        });
+      guestUsageMocks.getGuestUsage.mockResolvedValueOnce({
+        dailyLimit: 5,
+        monthlyLimit: 20,
+        dailyUsed: 4,
+        monthlyUsed: 19,
+        dailyRemaining: 1,
+        monthlyRemaining: 1,
+      });
       guestUsageMocks.tryIncrementGuestUsage.mockResolvedValueOnce({
         allowed: false,
         reason: "daily_limit_reached",
@@ -1455,6 +1482,7 @@ describe("/api/coach", () => {
       expect(response.status).toBe(429);
       await expect(response.json()).resolves.toMatchObject({
         code: "daily_limit_reached",
+        usage: { dailyUsed: 5, monthlyUsed: 20, dailyRemaining: 0, monthlyRemaining: 0 },
       });
       expect(guestUsageMocks.decrementGuestUsage).not.toHaveBeenCalled();
       expect(guestUsageMocks.incrementIpCounter).not.toHaveBeenCalled();

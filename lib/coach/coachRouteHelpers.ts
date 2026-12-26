@@ -5,6 +5,7 @@ import {
   getCoachState,
   decrementCoachUsage,
   tryIncrementCoachUsage,
+  type CoachUsageIncrementResult,
   type CoachUsageSummary,
 } from "@/lib/coach/coachState";
 import {
@@ -66,8 +67,9 @@ export function resolveIdentity(request: Request): ResolvedIdentity | Response {
 export async function checkGuestQuota(
   guestDeviceId: string,
   countryCode: string | null,
-): Promise<null | Response> {
-  const usage = await getGuestUsage(guestDeviceId, countryCode);
+  usageDay: string,
+): Promise<GuestUsageSummary | Response> {
+  const usage = await getGuestUsage(guestDeviceId, countryCode, usageDay);
 
   if (usage.dailyRemaining <= 0) {
     return coachError({
@@ -87,7 +89,7 @@ export async function checkGuestQuota(
     });
   }
 
-  return null;
+  return usage;
 }
 
 export interface AuthQuotaResult {
@@ -99,6 +101,7 @@ export async function checkAuthQuota(
   userId: string,
   deviceId: string | null,
   email: string | undefined,
+  now = new Date(),
 ): Promise<AuthQuotaResult> {
   const admin = createServiceClient();
   const coachState = await getCoachState({
@@ -106,7 +109,7 @@ export async function checkAuthQuota(
     userId,
     deviceId,
     email,
-    now: new Date(),
+    now,
   });
 
   if (coachState.deviceLimited) {
@@ -114,7 +117,7 @@ export async function checkAuthQuota(
       response: coachError({
         status: 403,
         code: COACH_ERROR_CODES.DEVICE_LIMIT,
-        error: "Free account device limit reached.",
+        error: "Account device limit reached.",
         usage: coachState.usage,
       }),
       coachState,
@@ -166,43 +169,49 @@ export type UsageSummary = CoachUsageSummary | GuestUsageSummary;
 export interface GuestChargeContext {
   guestDeviceId: string;
   countryCode: string | null;
+  usageDay: string;
+  usage: GuestUsageSummary;
 }
 
 export interface AuthChargeContext {
   userId: string;
-  email: string | undefined;
   usageDay: string;
   usage: CoachUsageSummary;
 }
 
-export async function chargeGuestUsage(
-  ctx: GuestChargeContext,
-): Promise<{ error: Response | null; updatedUsage: GuestUsageSummary | null }> {
-  const result = await tryIncrementGuestUsage(ctx.guestDeviceId, ctx.countryCode);
-  if (!result.allowed) {
-    const current = await getGuestUsage(ctx.guestDeviceId, ctx.countryCode).catch(() => null);
-    return {
-      error: coachError({
-        status: 429,
-        code:
-          result.reason === "monthly_limit_reached"
-            ? COACH_ERROR_CODES.MONTHLY_LIMIT_REACHED
-            : COACH_ERROR_CODES.DAILY_LIMIT_REACHED,
-        error:
-          result.reason === "monthly_limit_reached"
-            ? "Monthly AI coach limit reached."
-            : "Daily AI coach limit reached.",
-        usage: current,
-      }),
-      updatedUsage: null,
-    };
-  }
-  return { error: null, updatedUsage: await getGuestUsage(ctx.guestDeviceId, ctx.countryCode) };
+// Both quota RPCs return the counts from the same transaction (migration
+// 0010). A second read could fail after a successful charge or race another call.
+function chargeResult<T extends UsageSummary>(usage: T, result: CoachUsageIncrementResult) {
+  const { dailyUsed, monthlyUsed } = result;
+  const updatedUsage = {
+    ...usage,
+    dailyUsed,
+    monthlyUsed,
+    dailyRemaining: Math.max(0, usage.dailyLimit - dailyUsed),
+    monthlyRemaining: Math.max(0, usage.monthlyLimit - monthlyUsed),
+  };
+  if (result.allowed) return { error: null, updatedUsage };
+
+  const monthly = result.reason === "monthly_limit_reached";
+  return {
+    error: coachError({
+      status: 429,
+      code: monthly
+        ? COACH_ERROR_CODES.MONTHLY_LIMIT_REACHED
+        : COACH_ERROR_CODES.DAILY_LIMIT_REACHED,
+      error: monthly ? "Monthly AI coach limit reached." : "Daily AI coach limit reached.",
+      usage: updatedUsage,
+    }),
+    updatedUsage: null,
+  };
 }
 
-export async function chargeAuthUsage(
-  ctx: AuthChargeContext,
-): Promise<{ error: Response | null; updatedUsage: CoachUsageSummary | null }> {
+export async function chargeGuestUsage(ctx: GuestChargeContext) {
+  const result = await tryIncrementGuestUsage(ctx.guestDeviceId, ctx.countryCode, ctx.usageDay);
+  return chargeResult(ctx.usage, result);
+}
+
+export async function chargeAuthUsage(ctx: AuthChargeContext) {
   const admin = createServiceClient();
   const result = await tryIncrementCoachUsage({
     admin,
@@ -214,40 +223,7 @@ export async function chargeAuthUsage(
     monthlyLimit: ctx.usage.monthlyLimit,
   });
 
-  if (!result.allowed) {
-    const current = await getCoachState({
-      admin,
-      userId: ctx.userId,
-      deviceId: null,
-      email: ctx.email,
-      now: new Date(),
-    }).catch(() => null);
-    return {
-      error: coachError({
-        status: 429,
-        code:
-          result.reason === "monthly_limit_reached"
-            ? COACH_ERROR_CODES.MONTHLY_LIMIT_REACHED
-            : COACH_ERROR_CODES.DAILY_LIMIT_REACHED,
-        error:
-          result.reason === "monthly_limit_reached"
-            ? "Monthly AI coach limit reached."
-            : "Daily AI coach limit reached.",
-        usage: current?.usage ?? ctx.usage,
-      }),
-      updatedUsage: null,
-    };
-  }
-
-  const postState = await getCoachState({
-    admin,
-    userId: ctx.userId,
-    deviceId: null,
-    email: ctx.email,
-    now: new Date(),
-  });
-  if (!postState.usage) throw new Error("missing usage after increment");
-  return { error: null, updatedUsage: postState.usage };
+  return chargeResult(ctx.usage, result);
 }
 
 // ── Upstream error classification ─────────────────────────────────────
@@ -284,7 +260,7 @@ export async function refundUsage(
   ctx: { guestDeviceId: string; countryCode: string | null; userId: string; usageDay: string },
 ): Promise<void> {
   if (isGuest) {
-    await decrementGuestUsage(ctx.guestDeviceId, ctx.countryCode).catch(() => {});
+    await decrementGuestUsage(ctx.guestDeviceId, ctx.countryCode, ctx.usageDay).catch(() => {});
   } else {
     await decrementCoachUsage({
       admin: createServiceClient(),

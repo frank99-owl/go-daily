@@ -71,7 +71,7 @@ const ipCounters = new Map<string, { date: string; count: number }>();
 const MAX_IP_ENTRIES = 10_000;
 
 // Uses IP-based country timezone if available, otherwise falls back to UTC.
-function todayKey(countryCode?: string | null): string {
+export function guestUsageDay(countryCode?: string | null): string {
   if (countryCode) {
     const tz = countryToTimezone[countryCode.toUpperCase()];
     if (tz) {
@@ -81,8 +81,7 @@ function todayKey(countryCode?: string | null): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function currentGuestWindow(countryCode?: string | null): { today: string; monthStart: string } {
-  const today = todayKey(countryCode);
+function currentGuestWindow(today: string): { today: string; monthStart: string } {
   return {
     today,
     monthStart: `${today.slice(0, 7)}-01`,
@@ -93,7 +92,7 @@ export async function checkIpLimit(
   ip: string,
   countryCode?: string | null,
 ): Promise<{ allowed: boolean; remaining: number }> {
-  const today = todayKey(countryCode);
+  const today = guestUsageDay(countryCode);
   const redis = getRedis();
 
   if (redis) {
@@ -126,7 +125,7 @@ export async function checkIpLimit(
 }
 
 export async function incrementIpCounter(ip: string, countryCode?: string | null): Promise<void> {
-  const today = todayKey(countryCode);
+  const today = guestUsageDay(countryCode);
   const redis = getRedis();
 
   if (redis) {
@@ -149,9 +148,10 @@ export async function incrementIpCounter(ip: string, countryCode?: string | null
 export async function getGuestUsage(
   deviceId: string,
   countryCode?: string | null,
+  usageDay = guestUsageDay(countryCode),
 ): Promise<GuestUsageSummary> {
   const admin = createServiceClient();
-  const { today, monthStart } = currentGuestWindow(countryCode);
+  const { today, monthStart } = currentGuestWindow(usageDay);
 
   const { data, error } = await admin
     .from("guest_coach_usage")
@@ -192,9 +192,10 @@ function parseGuestUsageIncrementResult(data: unknown): GuestUsageIncrementResul
 export async function tryIncrementGuestUsage(
   deviceId: string,
   countryCode?: string | null,
+  usageDay = guestUsageDay(countryCode),
 ): Promise<GuestUsageIncrementResult> {
   const admin = createServiceClient();
-  const { today, monthStart } = currentGuestWindow(countryCode);
+  const { today, monthStart } = currentGuestWindow(usageDay);
 
   const { data, error } = await admin.rpc("try_increment_guest_coach_usage", {
     p_device_id: deviceId,
@@ -214,13 +215,13 @@ export async function tryIncrementGuestUsage(
 export async function decrementGuestUsage(
   deviceId: string,
   countryCode?: string | null,
+  usageDay = guestUsageDay(countryCode),
 ): Promise<void> {
   const admin = createServiceClient();
-  const today = todayKey(countryCode);
 
   const { error } = await admin.rpc("decrement_guest_coach_usage", {
     p_device_id: deviceId,
-    p_day: today,
+    p_day: usageDay,
   });
 
   if (error) {

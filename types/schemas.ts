@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { COACH_MAX_CONTENT_LENGTH } from "@/lib/coach/coachRequest";
+
 export const LocaleSchema = z.enum(["zh", "en", "ja", "ko"]);
 
 /**
@@ -40,7 +42,7 @@ export const CoachMessageSchema = z.object({
   // before this, and the guard is what users should hit — it answers with a
   // localized message_too_long, where a schema failure is a raw Zod string.
   // Sized to the body cap so it can never become the first check to fire.
-  content: z.string().max(8000),
+  content: z.string().max(COACH_MAX_CONTENT_LENGTH),
   ts: z.number(),
 });
 

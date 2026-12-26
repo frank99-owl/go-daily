@@ -71,6 +71,15 @@ describe("guestCoachUsage atomic helpers", () => {
       p_day: today,
     });
   });
+
+  it("refunds the day of the original charge even after local midnight", async () => {
+    vi.setSystemTime(new Date("2026-06-01T00:00:02Z"));
+    await decrementGuestUsage("guest-1", null, "2026-05-31");
+    expect(mocks.rpc).toHaveBeenCalledWith("decrement_guest_coach_usage", {
+      p_device_id: "guest-1",
+      p_day: "2026-05-31",
+    });
+  });
 });
 
 describe("tryIncrementGuestUsage result", () => {

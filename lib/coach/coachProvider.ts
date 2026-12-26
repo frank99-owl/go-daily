@@ -175,32 +175,22 @@ export class FallbackCoachProvider implements CoachProvider {
     messages: CoachProviderMessage[],
     options?: { signal?: AbortSignal },
   ): AsyncIterable<CoachStreamChunk> {
-    let lastError: unknown;
-    for (const provider of this.providers) {
+    for (const [index, provider] of this.providers.entries()) {
+      let started = false;
       try {
-        const iterator = provider.createReplyStream(messages, options)[Symbol.asyncIterator]();
-        const first = await iterator.next();
-
-        async function* wrappedStream() {
-          if (!first.done) yield first.value;
-          yield* {
-            [Symbol.asyncIterator]() {
-              return iterator;
-            },
-          };
+        options?.signal?.throwIfAborted();
+        for await (const chunk of provider.createReplyStream(messages, options)) {
+          if (chunk.delta.trim()) started = true;
+          yield chunk;
         }
-
-        yield* wrappedStream();
         return;
       } catch (error) {
-        console.warn(
-          "[CoachProvider] stream failed, attempting fallback if available...",
-          error instanceof Error ? error.message : error,
-        );
-        lastError = error;
+        // A second provider starts from scratch. Never concatenate two
+        // answers or spend another request after the learner disconnected.
+        if (started || options?.signal?.aborted || index === this.providers.length - 1) throw error;
+        console.warn("[CoachProvider] stream failed before text, trying fallback");
       }
     }
-    throw lastError;
   }
 }
 

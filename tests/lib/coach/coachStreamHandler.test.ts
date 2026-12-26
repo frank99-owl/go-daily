@@ -84,7 +84,7 @@ async function closedWithin(reader: ReadableStreamDefaultReader<Uint8Array>, ms:
 describe("createCoachSseStream analytics", () => {
   beforeEach(() => {
     mocks.captureServerEvent.mockReset();
-    mocks.refundUsage.mockClear();
+    mocks.refundUsage.mockReset();
     mocks.replyStream.mockReset();
   });
 
@@ -109,6 +109,74 @@ describe("createCoachSseStream analytics", () => {
 
     capture.resolve();
     expect(await closedWithin(reader, 50)).toBe("closed");
+  });
+
+  it.each([false, true])(
+    "aborts the provider on cancellation and refunds only before text (sent: %s)",
+    async (sent) => {
+      const started = deferred();
+      const stopped = deferred();
+      mocks.captureServerEvent.mockResolvedValue(undefined);
+      mocks.replyStream.mockImplementation(async function* (_messages, { signal }) {
+        if (sent) yield { delta: "A stone" };
+        started.resolve();
+        await new Promise<void>((resolve) =>
+          signal?.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        stopped.resolve();
+        throw new DOMException("Cancelled", "AbortError");
+      });
+
+      const reader = createCoachSseStream(ctx).getReader();
+      if (sent) await reader.read();
+      await started.promise;
+      await reader.cancel();
+      expect(mocks.replyStream.mock.calls[0][1].signal?.aborted).toBe(true);
+      await stopped.promise;
+      await vi.waitFor(() => expect(mocks.captureServerEvent).toHaveBeenCalledOnce());
+      expect(mocks.refundUsage).toHaveBeenCalledTimes(sent ? 0 : 1);
+      expect(mocks.captureServerEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ event: "coach_request_failed" }),
+      );
+    },
+  );
+
+  it("waits for one refund on cancellation even when the provider ignores abort", async () => {
+    const upstream = deferred();
+    const refund = deferred();
+    mocks.captureServerEvent.mockResolvedValue(undefined);
+    mocks.refundUsage.mockReturnValueOnce(refund.promise);
+    mocks.replyStream.mockImplementation(async function* () {
+      await upstream.promise;
+      yield { delta: "too late", done: true };
+    });
+    const reader = createCoachSseStream(ctx).getReader();
+    let settled = false;
+    const cancellation = reader.cancel().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(mocks.refundUsage).toHaveBeenCalledOnce();
+    expect(settled).toBe(false);
+    refund.resolve();
+    await cancellation;
+    upstream.resolve();
+    await vi.waitFor(() => expect(mocks.captureServerEvent).toHaveBeenCalledOnce());
+    expect(mocks.refundUsage).toHaveBeenCalledOnce();
+  });
+
+  it("reports an upstream EOF after text without completing or refunding the reply", async () => {
+    mocks.captureServerEvent.mockResolvedValue(undefined);
+    mocks.replyStream.mockImplementation(async function* () {
+      yield { delta: "Take the", done: false };
+    });
+    const received = await new Response(createCoachSseStream(ctx)).text();
+    expect(received).toContain('"error":"upstream_error"');
+    expect(received).not.toContain('"done":true');
+    expect(mocks.refundUsage).not.toHaveBeenCalled();
+    expect(mocks.captureServerEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ event: "coach_request_failed" }),
+    );
   });
 
   it("closes after the flush budget even if PostHog never answers", async () => {
@@ -299,6 +367,32 @@ describe("createCoachSseStream empty reply", () => {
 
 describe("trimHistory", () => {
   const message = (content: string, role = "user") => ({ role, content });
+
+  it("drops an orphan reply when the budget excludes its question", () => {
+    const history = [
+      message("a".repeat(1400)),
+      message("b".repeat(1400), "assistant"),
+      message("c".repeat(1400)),
+      message("d".repeat(1400), "assistant"),
+      message("e".repeat(1400)),
+    ];
+    expect(trimHistory(history, 6, 6000).map((m) => m.content[0])).toEqual(["c", "d", "e"]);
+  });
+
+  it("redacts contact details and private URL parameters before sending either role to a provider", () => {
+    const messages = trimHistory(
+      [
+        message("study@example.org at D4"),
+        message("See https://example.org/board?private=1#detail", "assistant"),
+      ],
+      6,
+      6000,
+    );
+    expect(messages.map((m) => m.content)).toEqual([
+      "[redacted-email] at D4",
+      "See https://example.org/board",
+    ]);
+  });
 
   it("keeps only the most recent messages, oldest first", () => {
     const history = ["one", "two", "three", "four", "five"].map((c) => message(c));

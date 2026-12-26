@@ -236,6 +236,36 @@ describe("CoachProvider Fallback Mechanism", () => {
     consoleSpy.mockRestore();
   });
 
+  it("does not splice a fresh answer onto a partially delivered reply", async () => {
+    process.env.COACH_FALLBACK_API_URL = "https://api.fallback.com";
+    primaryMock.mockResolvedValue(
+      (async function* () {
+        yield* mockStream([{ delta: "First move" }]);
+        throw new Error("connection reset");
+      })(),
+    );
+    secondaryMock.mockResolvedValue(mockStream([{ delta: "Another answer" }]));
+    const provider = createManagedCoachProvider({ apiKey: "test-key", timeout: 1000 });
+    const stream = provider.createReplyStream(dummyMessages)[Symbol.asyncIterator]();
+
+    expect((await stream.next()).value).toMatchObject({ delta: "First move" });
+    await expect(stream.next()).rejects.toThrow("connection reset");
+    expect(secondaryMock).not.toHaveBeenCalled();
+  });
+
+  it("does not start another paid request when the caller has aborted", async () => {
+    process.env.COACH_FALLBACK_API_URL = "https://api.fallback.com";
+    const controller = new AbortController();
+    primaryMock.mockImplementation(async () => {
+      controller.abort();
+      throw new Error("aborted");
+    });
+    const provider = createManagedCoachProvider({ apiKey: "test-key", timeout: 1000 });
+    const reply = provider.createReplyStream(dummyMessages, { signal: controller.signal });
+    await expect(collectStream(reply)).rejects.toThrow("aborted");
+    expect(secondaryMock).not.toHaveBeenCalled();
+  });
+
   it("should throw error if both providers fail", async () => {
     process.env.COACH_FALLBACK_API_URL = "https://api.fallback.com";
     primaryMock.mockResolvedValue(mockStreamError(new Error("Primary down")));

@@ -8,6 +8,7 @@
 import { createManagedCoachProvider, type CoachProviderUsage } from "@/lib/coach/coachProvider";
 import { classifySseError, refundUsage, getCoachModelInfo } from "@/lib/coach/coachRouteHelpers";
 import { sanitizeInput } from "@/lib/promptGuard";
+import { redactString } from "@/lib/redact";
 import type { CoachMessage } from "@/types";
 
 import { captureCoachCompleted, captureCoachFailed } from "./coachAnalytics";
@@ -54,7 +55,7 @@ export function trimHistory(
 ): CoachMessage[] {
   const sanitized = history.slice(-maxMessages).map((m) => ({
     role: m.role as "user" | "assistant",
-    content: sanitizeInput([...m.content.normalize("NFKC")].slice(0, 2000).join("")),
+    content: [...redactString(sanitizeInput(m.content))].slice(0, 2000).join(""),
     ts: 0,
   }));
 
@@ -66,6 +67,9 @@ export function trimHistory(
     trimmed.unshift(m);
     charBudget -= m.content.length;
   }
+  // Either limit can cut a turn in half. A reply without its question is
+  // misleading context for the current position.
+  while (trimmed.length > 1 && trimmed[0].role === "assistant") trimmed.shift();
   return trimmed;
 }
 
@@ -98,25 +102,36 @@ export function createCoachSseStream(ctx: StreamContext): ReadableStream {
     apiKey: ctx.apiKey,
     timeout: ctx.upstreamTimeoutMs,
   });
+  // Cancelling the response reader does not necessarily abort the request.
+  const cancelled = new AbortController();
+  const signal = ctx.signal ? AbortSignal.any([ctx.signal, cancelled.signal]) : cancelled.signal;
+  let deliveredContent = false;
+  let refund: Promise<void> | undefined;
+  // Cancellation can race a provider failure. Both paths must wait for the
+  // same refund, even if the provider never observes the abort.
+  function refundIfUndelivered() {
+    if (deliveredContent) return;
+    return (refund ??= refundUsage(ctx.isGuest, ctx.refundParams));
+  }
 
   return new ReadableStream({
     async start(controller) {
-      // Whether any visible text of the reply reached the client. Declared out
-      // here so the catch block can see it — it drives the refund decision.
-      let deliveredContent = false;
-
       try {
-        const stream = provider.createReplyStream(ctx.openaiMessages, { signal: ctx.signal });
+        signal.throwIfAborted();
+        const stream = provider.createReplyStream(ctx.openaiMessages, { signal });
 
         let tokenUsage: CoachProviderUsage | null = null;
         let modelName: string | null = null;
         let finishReason: string | null = null;
         let firstToken = true;
+        let finished = false;
 
         for await (const chunk of stream) {
+          signal.throwIfAborted();
           if (chunk.model) modelName = chunk.model;
           if (chunk.usage) tokenUsage = chunk.usage;
           if (chunk.finishReason) finishReason = chunk.finishReason;
+          if (chunk.done) finished = true;
 
           if (chunk.delta) {
             if (firstToken) {
@@ -133,7 +148,9 @@ export function createCoachSseStream(ctx: StreamContext): ReadableStream {
         // An empty reply is a failed call, not a completed one: without this
         // the student paid a quota call for a blank bubble and analytics
         // recorded a success.
+        signal.throwIfAborted();
         if (!deliveredContent) throw new CoachEmptyReplyError();
+        if (!finished) throw new Error("coach stream ended before completion");
 
         controller.enqueue(
           encoder.encode(`data: ${JSON.stringify({ done: true, usage: ctx.updatedUsage })}\n\n`),
@@ -155,21 +172,21 @@ export function createCoachSseStream(ctx: StreamContext): ReadableStream {
           usageAvailable: tokenUsage?.usageAvailable ?? false,
           finishReason,
         });
-        controller.close();
+        if (!cancelled.signal.aborted) controller.close();
       } catch (err) {
-        const error = err as Error;
+        const error = err instanceof Error ? err : new Error("coach stream failed");
         // Refund only when the student never received any of the reply.
         // A disconnect mid-stream also lands here (request.signal aborts the
         // upstream iteration), and refunding then would make the quota free
         // to bypass: read the answer as it streams, drop the connection, get
         // the call back. A partially delivered reply is a spent call.
-        if (!deliveredContent) {
-          await refundUsage(ctx.isGuest, ctx.refundParams);
-        }
+        await refundIfUndelivered();
         const errorCode =
           error instanceof CoachEmptyReplyError ? "empty_reply" : classifySseError(error);
 
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: errorCode })}\n\n`));
+        if (!cancelled.signal.aborted) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: errorCode })}\n\n`));
+        }
 
         await captureCoachFailed(ctx.distinctId, {
           locale: ctx.locale,
@@ -181,11 +198,12 @@ export function createCoachSseStream(ctx: StreamContext): ReadableStream {
           errorCode,
           httpStatus: 0,
         });
-        controller.close();
+        if (!cancelled.signal.aborted) controller.close();
       }
     },
-    cancel(reason) {
-      console.debug("[coach] SSE stream canceled by client. Reason:", reason);
+    cancel() {
+      cancelled.abort();
+      return refundIfUndelivered();
     },
   });
 }

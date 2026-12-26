@@ -8,6 +8,7 @@ import { captureCoachFailed } from "@/lib/coach/coachAnalytics";
 import { COACH_ERROR_CODES } from "@/lib/coach/coachErrorCodes";
 import { buildSystemPrompt } from "@/lib/coach/coachPrompt";
 import { formatDateInTimeZone } from "@/lib/coach/coachQuota";
+import { COACH_MAX_BODY_BYTES, COACH_MAX_HISTORY } from "@/lib/coach/coachRequest";
 import {
   chargeAuthUsage,
   chargeGuestUsage,
@@ -19,13 +20,15 @@ import {
   getCoachModelInfo,
   refundUsage,
   resolveIdentity,
+  type AuthChargeContext,
+  type GuestChargeContext,
 } from "@/lib/coach/coachRouteHelpers";
 import {
   buildSseResponse,
   createCoachSseStream,
   trimHistory,
 } from "@/lib/coach/coachStreamHandler";
-import { checkIpLimit, incrementIpCounter } from "@/lib/coach/guestCoachUsage";
+import { checkIpLimit, guestUsageDay, incrementIpCounter } from "@/lib/coach/guestCoachUsage";
 import { getPersona } from "@/lib/coach/personas";
 import { getCoachEnv } from "@/lib/env";
 import { guardUserMessage } from "@/lib/promptGuard";
@@ -36,8 +39,6 @@ import { CoachRequestSchema } from "@/types/schemas";
 
 export const runtime = "nodejs";
 
-const MAX_BODY_BYTES = 8 * 1024;
-const MAX_HISTORY = 6;
 const MAX_HISTORY_CHARS = 6_000;
 const UPSTREAM_TIMEOUT_MS = 25000;
 
@@ -49,7 +50,7 @@ export async function POST(request: Request) {
   const startTime = performance.now();
 
   // 1. Parse & validate input
-  const rawBody = await parseMutationBody(request, MAX_BODY_BYTES);
+  const rawBody = await parseMutationBody(request, COACH_MAX_BODY_BYTES);
   if (rawBody instanceof Response) return rawBody;
 
   const supabase = await createServerSupabase();
@@ -130,16 +131,18 @@ export async function POST(request: Request) {
   }
 
   // 5. Quota check
-  let coachState: Awaited<
-    ReturnType<typeof import("@/lib/coach/coachState").getCoachState>
-  > | null = null;
+  let charge: GuestChargeContext | AuthChargeContext;
   if (isGuest) {
-    const quotaErr = await checkGuestQuota(guestDeviceId!, countryCode);
-    if (quotaErr) return quotaErr;
+    const usageDay = guestUsageDay(countryCode);
+    const usage = await checkGuestQuota(guestDeviceId, countryCode, usageDay);
+    if (usage instanceof Response) return usage;
+    charge = { guestDeviceId, countryCode, usageDay, usage };
   } else {
-    const result = await checkAuthQuota(user!.id, authDeviceId, user!.email);
+    const now = new Date();
+    const result = await checkAuthQuota(user!.id, authDeviceId, user!.email, now);
     if (result.response) return result.response;
-    coachState = result.coachState;
+    const usage = result.coachState!.usage!;
+    charge = { userId: user!.id, usageDay: formatDateInTimeZone(now, usage.timeZone), usage };
   }
 
   // 6. Build LLM messages
@@ -154,7 +157,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const trimmedHistory = trimHistory(history, MAX_HISTORY, MAX_HISTORY_CHARS);
+  const trimmedHistory = trimHistory(history, COACH_MAX_HISTORY, MAX_HISTORY_CHARS);
   const systemPrompt = buildSystemPrompt(puzzle, locale, userMove, isCorrect, persona);
   const openaiMessages = [
     { role: "system" as const, content: systemPrompt },
@@ -162,30 +165,26 @@ export async function POST(request: Request) {
   ];
 
   // 7. Charge usage & stream response
-  const usageDay = !isGuest ? formatDateInTimeZone(new Date(), coachState!.usage!.timeZone) : "";
+  const distinctId = "guestDeviceId" in charge ? charge.guestDeviceId : charge.userId;
+  const plan = "guestDeviceId" in charge ? "guest" : charge.usage.plan;
+  const refundParams = {
+    guestDeviceId: guestDeviceId ?? "",
+    countryCode,
+    userId: user?.id ?? "",
+    usageDay: charge.usageDay,
+  };
+  let charged = false;
 
   try {
-    let updatedUsage;
+    const result =
+      "guestDeviceId" in charge ? await chargeGuestUsage(charge) : await chargeAuthUsage(charge);
+    if (result.error) return result.error;
+    charged = true;
     if (isGuest) {
-      const result = await chargeGuestUsage({ guestDeviceId: guestDeviceId!, countryCode });
-      if (result.error) return result.error;
-      updatedUsage = result.updatedUsage!;
-      incrementIpCounter(ip, countryCode).catch((error) => {
-        console.warn("[coach] failed to increment guest IP counter", { ip, error });
+      incrementIpCounter(ip, countryCode).catch(() => {
+        console.warn("[coach] failed to increment guest IP counter");
       });
-    } else {
-      const result = await chargeAuthUsage({
-        userId: user!.id,
-        email: user!.email,
-        usageDay,
-        usage: coachState!.usage!,
-      });
-      if (result.error) return result.error;
-      updatedUsage = result.updatedUsage!;
     }
-
-    const distinctId = isGuest ? guestDeviceId! : user!.id;
-    const plan = isGuest ? "guest" : coachState!.usage!.plan;
 
     return buildSseResponse(
       createCoachSseStream({
@@ -197,30 +196,21 @@ export async function POST(request: Request) {
         plan,
         distinctId,
         isGuest,
-        refundParams: {
-          guestDeviceId: guestDeviceId!,
-          countryCode,
-          userId: user?.id ?? "",
-          usageDay,
-        },
-        updatedUsage,
+        refundParams,
+        updatedUsage: result.updatedUsage,
         signal: request.signal,
       }),
     );
   } catch (err) {
     const error = err as Error;
-    await refundUsage(isGuest, {
-      guestDeviceId: guestDeviceId!,
-      countryCode,
-      userId: user?.id ?? "",
-      usageDay,
-    });
+    // A failed increment must never decrement a previous, completed call.
+    if (charged) await refundUsage(isGuest, refundParams);
     const { httpStatus, errorCode } = classifyUpstreamError(error);
 
-    await captureCoachFailed(isGuest ? guestDeviceId! : (user?.id ?? "unknown"), {
+    await captureCoachFailed(distinctId, {
       locale,
       personaId: personaId || "default",
-      plan: isGuest ? "guest" : (coachState?.usage?.plan ?? "free"),
+      plan,
       model: getCoachModelInfo().model,
       provider: getCoachModelInfo().provider,
       durationMs: Math.round(performance.now() - startTime),
@@ -287,7 +277,7 @@ export async function GET(request: Request) {
     return coachError({
       status: 403,
       code: COACH_ERROR_CODES.DEVICE_LIMIT,
-      error: "Free account device limit reached.",
+      error: "Account device limit reached.",
       usage: coachState.usage,
     });
   }
