@@ -54,6 +54,7 @@ describe("puzzle collection pages", () => {
       // title.template, and carrying it in the message too rendered it twice.
       title: "Endgame Go Puzzles",
       alternates: { canonical: "/en/puzzles/tags/endgame" },
+      openGraph: { images: [{ url: "/en/opengraph-image" }] },
     });
   });
 
@@ -69,6 +70,7 @@ describe("puzzle collection pages", () => {
     ).resolves.toMatchObject({
       title: "Difficulty ★★★★☆ Go Puzzles",
       alternates: { canonical: "/en/puzzles/difficulty/4" },
+      openGraph: { images: [{ url: "/en/opengraph-image" }] },
     });
   });
 });

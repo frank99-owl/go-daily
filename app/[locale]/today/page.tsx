@@ -2,7 +2,7 @@ import { Metadata } from "next";
 import { cookies } from "next/headers";
 
 import { localePath } from "@/lib/i18n/localePath";
-import { getMessages } from "@/lib/i18n/metadata";
+import { getMessages, publicPageMetadata } from "@/lib/i18n/metadata";
 import { serializeJsonLd } from "@/lib/jsonLd";
 import {
   normalizeOnboardingLevel,
@@ -15,7 +15,7 @@ import {
 } from "@/lib/puzzle/onboardingPreference";
 import { toPublicPuzzle } from "@/lib/puzzle/publicPuzzle";
 import { getPuzzleForDate, todayLocalKey } from "@/lib/puzzle/puzzleOfTheDay";
-import { absoluteUrl, buildHreflangAlternates } from "@/lib/siteUrl";
+import { absoluteUrl } from "@/lib/siteUrl";
 import { createClient as createServerSupabase } from "@/lib/supabase/server";
 import type { Locale } from "@/types";
 
@@ -28,17 +28,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { locale } = await params;
   const t = getMessages(locale);
-  const path = localePath(locale, "/today");
-  return {
-    title: t.metadata.today.title,
-    description: t.metadata.today.description,
-    alternates: { canonical: path, languages: buildHreflangAlternates("/today") },
-    openGraph: {
-      title: t.metadata.today.title,
-      description: t.metadata.today.description,
-      url: path,
-    },
-  };
+  return publicPageMetadata(locale, "/today", t.metadata.today);
 }
 
 export default async function TodayPage({ params }: { params: Promise<{ locale: Locale }> }) {

@@ -1,9 +1,7 @@
 import { Metadata } from "next";
 
 import { getAllSummaries } from "@/content/puzzleSummaries";
-import { localePath } from "@/lib/i18n/localePath";
-import { getMessages } from "@/lib/i18n/metadata";
-import { buildHreflangAlternates } from "@/lib/siteUrl";
+import { getMessages, publicPageMetadata } from "@/lib/i18n/metadata";
 import type { Locale } from "@/types";
 
 import { StatsClient } from "./StatsClient";
@@ -15,17 +13,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { locale } = await params;
   const t = getMessages(locale);
-  const path = localePath(locale, "/stats");
-  return {
-    title: t.metadata.stats.title,
-    description: t.metadata.stats.description,
-    alternates: { canonical: path, languages: buildHreflangAlternates("/stats") },
-    openGraph: {
-      title: t.metadata.stats.title,
-      description: t.metadata.stats.description,
-      url: path,
-    },
-  };
+  return publicPageMetadata(locale, "/stats", t.metadata.stats);
 }
 
 export default async function StatsPage() {

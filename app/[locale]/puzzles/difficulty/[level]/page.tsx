@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 
 import { getAllSummaries } from "@/content/puzzleSummaries";
 import { localePath } from "@/lib/i18n/localePath";
-import { getMessages } from "@/lib/i18n/metadata";
+import { getMessages, publicPageMetadata } from "@/lib/i18n/metadata";
 import { serializeJsonLd } from "@/lib/jsonLd";
 import {
   filterSummariesByDifficulty,
@@ -11,7 +11,7 @@ import {
   getDifficultyCollectionPath,
   isValidPuzzleDifficulty,
 } from "@/lib/puzzle/puzzleCollections";
-import { absoluteUrl, buildHreflangAlternates } from "@/lib/siteUrl";
+import { absoluteUrl } from "@/lib/siteUrl";
 import type { Locale } from "@/types";
 
 import { PuzzleListClient } from "../../PuzzleListClient";
@@ -43,17 +43,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     "{{level}}",
     String(numericLevel),
   );
-  const path = localePath(locale, getDifficultyCollectionPath(numericLevel));
-
-  return {
+  return publicPageMetadata(locale, getDifficultyCollectionPath(numericLevel), {
     title,
     description,
-    alternates: {
-      canonical: path,
-      languages: buildHreflangAlternates(getDifficultyCollectionPath(numericLevel)),
-    },
-    openGraph: { title, description, url: path },
-  };
+  });
 }
 
 export default async function PuzzleDifficultyCollectionPage({ params }: Props) {

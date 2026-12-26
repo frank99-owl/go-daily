@@ -55,14 +55,6 @@ export default async function Home({ params }: { params: Promise<{ locale: Local
       "@type": "WebSite",
       name: "go-daily",
       url: siteUrl,
-      potentialAction: {
-        "@type": "SearchAction",
-        target: {
-          "@type": "EntryPoint",
-          urlTemplate: `${siteUrl}puzzles?q={search_term_string}`,
-        },
-        "query-input": "required name=search_term_string",
-      },
     },
     {
       "@context": "https://schema.org",

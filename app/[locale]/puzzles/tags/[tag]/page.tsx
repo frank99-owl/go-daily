@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 
 import { getAllSummaries } from "@/content/puzzleSummaries";
 import { localePath } from "@/lib/i18n/localePath";
-import { getMessages } from "@/lib/i18n/metadata";
+import { getMessages, publicPageMetadata } from "@/lib/i18n/metadata";
 import { serializeJsonLd } from "@/lib/jsonLd";
 import {
   filterSummariesByTag,
@@ -11,7 +11,7 @@ import {
   getTagCollectionPath,
   isValidPuzzleTag,
 } from "@/lib/puzzle/puzzleCollections";
-import { absoluteUrl, buildHreflangAlternates } from "@/lib/siteUrl";
+import { absoluteUrl } from "@/lib/siteUrl";
 import type { Locale } from "@/types";
 
 import { PuzzleListClient } from "../../PuzzleListClient";
@@ -38,14 +38,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     "{{tag}}",
     tagLabel.toLowerCase(),
   );
-  const path = localePath(locale, getTagCollectionPath(tag));
-
-  return {
-    title,
-    description,
-    alternates: { canonical: path, languages: buildHreflangAlternates(getTagCollectionPath(tag)) },
-    openGraph: { title, description, url: path },
-  };
+  return publicPageMetadata(locale, getTagCollectionPath(tag), { title, description });
 }
 
 export default async function PuzzleTagCollectionPage({ params }: Props) {

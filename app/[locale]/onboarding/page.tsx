@@ -1,7 +1,7 @@
 import { Metadata } from "next";
 
 import { localePath } from "@/lib/i18n/localePath";
-import { getMessages } from "@/lib/i18n/metadata";
+import { getMessages, publicPageMetadata } from "@/lib/i18n/metadata";
 import { serializeJsonLd } from "@/lib/jsonLd";
 import {
   getOnboardingPuzzle,
@@ -9,7 +9,7 @@ import {
   normalizeOnboardingLevel,
 } from "@/lib/puzzle/onboarding";
 import { toPublicPuzzle } from "@/lib/puzzle/publicPuzzle";
-import { absoluteUrl, buildHreflangAlternates } from "@/lib/siteUrl";
+import { absoluteUrl } from "@/lib/siteUrl";
 import type { Locale } from "@/types";
 
 import { TodayClient } from "../TodayClient";
@@ -25,17 +25,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { locale } = await params;
   const t = getMessages(locale);
-  const path = localePath(locale, "/onboarding");
-  return {
-    title: t.metadata.onboarding.title,
-    description: t.metadata.onboarding.description,
-    alternates: { canonical: path, languages: buildHreflangAlternates("/onboarding") },
-    openGraph: {
-      title: t.metadata.onboarding.title,
-      description: t.metadata.onboarding.description,
-      url: path,
-    },
-  };
+  return publicPageMetadata(locale, "/onboarding", t.metadata.onboarding);
 }
 
 export default async function OnboardingPage({

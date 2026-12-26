@@ -26,6 +26,7 @@ export async function buildLegalMetadata({
       title: `${copy.title} — go-daily`,
       description: copy.description,
       url: path,
+      images: [localePath(locale, "/opengraph-image")],
     },
   };
 }

@@ -1,9 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
-import { localePath } from "@/lib/i18n/localePath";
-import { getMessages } from "@/lib/i18n/metadata";
-import { buildHreflangAlternates } from "@/lib/siteUrl";
+import { getMessages, publicPageMetadata } from "@/lib/i18n/metadata";
 import type { Locale } from "@/types";
 
 // The page is a client component and cannot export metadata, so the segment's
@@ -16,17 +14,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { locale } = await params;
   const t = getMessages(locale);
-  const path = localePath(locale, "/mentors");
-  return {
-    title: t.mentors.title,
-    description: t.mentors.description,
-    alternates: { canonical: path, languages: buildHreflangAlternates("/mentors") },
-    openGraph: {
-      title: t.mentors.title,
-      description: t.mentors.description,
-      url: path,
-    },
-  };
+  return publicPageMetadata(locale, "/mentors", t.mentors);
 }
 
 export default function MentorsLayout({ children }: { children: ReactNode }) {

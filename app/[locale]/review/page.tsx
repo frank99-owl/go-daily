@@ -4,11 +4,9 @@ import { getAllSummaries } from "@/content/puzzleSummaries";
 import { formatDateInTimeZone } from "@/lib/coach/coachQuota";
 import type { ViewerPlan } from "@/lib/entitlements";
 import { resolveViewerPlan } from "@/lib/entitlementsServer";
-import { localePath } from "@/lib/i18n/localePath";
-import { getMessages } from "@/lib/i18n/metadata";
+import { getMessages, publicPageMetadata } from "@/lib/i18n/metadata";
 import { sanitizeTimeZone, syncAndReadDueSrsItems } from "@/lib/puzzle/reviewSrs";
 import type { ReviewSrsItem } from "@/lib/puzzle/reviewSrs";
-import { buildHreflangAlternates } from "@/lib/siteUrl";
 import { isAuthSessionMissingError } from "@/lib/supabase/authErrors";
 import { createClient } from "@/lib/supabase/server";
 import type { Locale, PuzzleSummary } from "@/types";
@@ -26,17 +24,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { locale } = await params;
   const t = getMessages(locale);
-  const path = localePath(locale, "/review");
-  return {
-    title: t.metadata.review.title,
-    description: t.metadata.review.description,
-    alternates: { canonical: path, languages: buildHreflangAlternates("/review") },
-    openGraph: {
-      title: t.metadata.review.title,
-      description: t.metadata.review.description,
-      url: path,
-    },
-  };
+  return publicPageMetadata(locale, "/review", t.metadata.review);
 }
 
 export default async function ReviewPage() {

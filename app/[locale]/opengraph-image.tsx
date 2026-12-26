@@ -1,3 +1,6 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
 import { ImageResponse } from "next/og";
 
 import { SUPPORTED_LOCALES } from "@/lib/i18n/localePath";
@@ -8,11 +11,11 @@ export const alt = "go-daily — Daily Go Puzzle";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
-const TITLE: Record<Locale, string> = {
-  en: "Daily Go puzzle.",
-  ja: "毎日の囲碁詰碁。",
-  ko: "매일 바둑 한 문제.",
-  zh: "每日围棋一题。",
+const TITLE: Record<Locale, string[]> = {
+  en: ["Daily", "Go", "puzzle."],
+  ja: ["今日の詰碁。"],
+  ko: ["매일 바둑", "한 문제."],
+  zh: ["每日围棋一题。"],
 };
 
 const TAGS: Record<Locale, [string, string, string]> = {
@@ -40,8 +43,12 @@ export default async function Image({ params }: { params: Promise<{ locale: stri
   const locale = (SUPPORTED_LOCALES as readonly string[]).includes(raw) ? (raw as Locale) : "en";
   const t = DICTS[locale];
   const title = TITLE[locale];
-  const subtitle = t.manifest?.description ?? TITLE.en;
+  const subtitle = t.manifest.description;
   const tags = TAGS[locale];
+  // Keep these prerendered cards independent of remote font availability.
+  // The WOFF subsets cover the card copy. See lib/i18n/Cards-OFL.txt.
+  const font =
+    locale === "en" ? null : await readFile(join(process.cwd(), `lib/i18n/card-${locale}.woff`));
 
   return new ImageResponse(
     <div
@@ -101,8 +108,8 @@ export default async function Image({ params }: { params: Promise<{ locale: stri
               letterSpacing: 0,
             }}
           >
-            {title.split(" ").map((word, i) => (
-              <span key={i}>{word}</span>
+            {title.map((line) => (
+              <span key={line}>{line}</span>
             ))}
           </div>
           <div
@@ -219,6 +226,9 @@ export default async function Image({ params }: { params: Promise<{ locale: stri
         </div>
       </div>
     </div>,
-    { ...size },
+    {
+      ...size,
+      ...(font && { fonts: [{ name: "Go Daily Card", data: font }] }),
+    },
   );
 }
