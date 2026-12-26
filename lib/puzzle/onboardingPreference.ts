@@ -11,10 +11,14 @@ const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
 function setCookie(name: string, value: string): void {
   if (typeof document === "undefined") return;
   const secure = window.location.protocol === "https:" ? ";Secure" : "";
-  document.cookie = `${name}=${encodeURIComponent(value)};path=/;max-age=${COOKIE_MAX_AGE_SECONDS};SameSite=Lax${secure}`;
+  try {
+    document.cookie = `${name}=${encodeURIComponent(value)};path=/;max-age=${COOKIE_MAX_AGE_SECONDS};SameSite=Lax${secure}`;
+  } catch {
+    // Storage may be blocked in an embedded browser. Keep the board usable.
+  }
 }
 
-export function saveOnboardingPreference(level: OnboardingLevel): void {
+export function saveTrainingLevel(level: OnboardingLevel): void {
   if (typeof window === "undefined") return;
 
   try {
@@ -24,6 +28,10 @@ export function saveOnboardingPreference(level: OnboardingLevel): void {
   }
 
   setCookie(ONBOARDING_LEVEL_COOKIE, level);
+}
+
+export function saveOnboardingPreference(level: OnboardingLevel): void {
+  saveTrainingLevel(level);
 
   try {
     setCookie(DAILY_PUZZLE_SEED_COOKIE, getOrCreateDeviceId());
@@ -46,16 +54,17 @@ export function loadStoredOnboardingPreference(): OnboardingLevel | null {
     // Fall through to the cookie/default path.
   }
 
-  if (typeof document !== "undefined") {
+  if (typeof document === "undefined") return null;
+  try {
     const cookieValue = document.cookie
       .split(";")
       .map((part) => part.trim())
       .find((part) => part.startsWith(`${ONBOARDING_LEVEL_COOKIE}=`))
       ?.split("=")[1];
-    if (cookieValue) return parseOnboardingLevel(decodeURIComponent(cookieValue));
+    return cookieValue ? parseOnboardingLevel(decodeURIComponent(cookieValue)) : null;
+  } catch {
+    return null;
   }
-
-  return null;
 }
 
 export async function saveOnboardingPreferenceToAccount(level: OnboardingLevel): Promise<boolean> {

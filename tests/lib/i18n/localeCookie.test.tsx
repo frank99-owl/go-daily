@@ -6,10 +6,13 @@
  */
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { LocaleProvider, useLocale } from "@/lib/i18n/i18n";
-import { saveOnboardingPreference } from "@/lib/puzzle/onboardingPreference";
+import {
+  loadOnboardingPreference,
+  saveOnboardingPreference,
+} from "@/lib/puzzle/onboardingPreference";
 
 const dom = (globalThis as unknown as { jsdom: { reconfigure(options: { url: string }): void } })
   .jsdom;
@@ -29,6 +32,7 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   clearCookies("go-daily.locale", "go-daily.onboarding-level", "go-daily.daily-seed");
   visit(originalUrl);
 });
@@ -60,6 +64,20 @@ describe("locale cookie", () => {
 });
 
 describe("onboarding preference cookies", () => {
+  it("uses the default if a preference is malformed or cookies are blocked", () => {
+    visit("https://go-daily.app/en");
+    document.cookie = "go-daily.onboarding-level=%ZZ; path=/";
+    expect(loadOnboardingPreference()).toBe("beginner");
+    const blocked = () => {
+      throw new DOMException("blocked", "SecurityError");
+    };
+    const setter = vi.spyOn(document, "cookie", "set").mockImplementation(blocked);
+    expect(() => saveOnboardingPreference("advanced")).not.toThrow();
+    setter.mockRestore();
+    vi.spyOn(document, "cookie", "get").mockImplementation(blocked);
+    expect(loadOnboardingPreference()).toBe("beginner");
+  });
+
   it("are Secure when set over HTTPS", () => {
     visit("https://go-daily.app/en");
     saveOnboardingPreference("advanced");

@@ -17,6 +17,7 @@ import { type OnboardingLevel, ONBOARDING_LEVELS } from "@/lib/puzzle/onboarding
 import {
   saveOnboardingPreference,
   saveOnboardingPreferenceToAccount,
+  saveTrainingLevel,
 } from "@/lib/puzzle/onboardingPreference";
 import { attemptKey } from "@/lib/storage/attemptKey";
 import { createAttemptRecord, loadAttempts, saveAttempt } from "@/lib/storage/storage";
@@ -114,7 +115,9 @@ export function TodayClient({
     }
 
     if (showRandomAction) {
-      saveOnboardingPreference(dailyLevel);
+      // A direct visitor may be on the shared rotation. Only onboarding
+      // should select a new seed, or refreshing would change today's board.
+      saveTrainingLevel(dailyLevel);
     }
   }, [dailyLevel, mode, onboardingLevel, showRandomAction, user?.id]);
 
@@ -305,7 +308,7 @@ export function TodayClient({
             }}
             disabled={busy}
             title={t.home.randomPracticeTitle}
-            aria-label={t.home.randomPracticeTitle}
+            aria-label={t.home.randomPractice}
             className="inline-flex shrink-0 items-center gap-2 self-start rounded-full border border-white/10 bg-white/[0.03] px-3 py-2 text-xs font-medium text-white/55 transition-colors hover:border-[color:var(--color-accent)]/40 hover:text-white disabled:cursor-wait disabled:opacity-50"
           >
             <Shuffle className="h-3.5 w-3.5" />

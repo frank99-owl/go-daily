@@ -291,6 +291,23 @@ describe("TodayClient keyboard support", () => {
     );
   });
 
+  it("persists the level without changing the rotation of a direct visit to today's puzzle", () => {
+    const setCookie = vi.spyOn(document, "cookie", "set");
+    try {
+      render(
+        <LocaleProvider initialLocale="en">
+          <TodayClient puzzle={puzzle} dailyLevel="advanced" showRandomAction />
+        </LocaleProvider>,
+      );
+      expect(setCookie).toHaveBeenCalledWith(
+        expect.stringMatching(/^go-daily\.onboarding-level=advanced;/),
+      );
+      expect(setCookie).not.toHaveBeenCalledWith(expect.stringMatching(/^go-daily\.daily-seed=/));
+    } finally {
+      setCookie.mockRestore();
+    }
+  });
+
   it("offers random practice from today's puzzle and requests unattempted puzzles by level", async () => {
     vi.stubGlobal(
       "fetch",
@@ -318,7 +335,9 @@ describe("TodayClient keyboard support", () => {
       </LocaleProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Practice a random puzzle" }));
+    const randomPractice = screen.getByRole("button", { name: "Random practice" });
+    expect(randomPractice).toHaveAttribute("title", "Practice a random puzzle");
+    fireEvent.click(randomPractice);
 
     await waitFor(() =>
       expect(fetch).toHaveBeenCalledWith(
