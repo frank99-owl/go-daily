@@ -27,21 +27,6 @@ export const runtime = "nodejs";
 // Event claiming uses the stripe_events table for idempotent processing.
 const MAX_WEBHOOK_BODY_BYTES = 1_000_000;
 
-/**
- * The subscription as Stripe has it now, not as the event recorded it.
- *
- * Stripe does not deliver events in the order they happened, and it retries a
- * failed one for days. Written straight from the event, an `updated` event
- * retried after the cancellation put the row back to `active` — and nothing
- * arrives later to correct it, so the account kept Pro for good.
- */
-function currentSubscription(
-  stripe: ReturnType<typeof getStripeClient>,
-  snapshot: Stripe.Subscription,
-): Promise<Stripe.Subscription> {
-  return stripe.subscriptions.retrieve(snapshot.id);
-}
-
 // ── POST handler ──────────────────────────────────────────────────────
 
 export async function POST(request: Request) {
@@ -106,10 +91,12 @@ export async function POST(request: Request) {
       case "customer.subscription.created":
       case "customer.subscription.updated":
       case "customer.subscription.deleted": {
-        const sub = await currentSubscription(stripe, event.data.object as Stripe.Subscription);
-        if (!(await syncSubscription(admin, sub))) break;
-        if (event.type === "customer.subscription.deleted") {
-          await captureSubscriptionCanceled(sub);
+        const snapshot = event.data.object;
+        const result = await syncSubscription(admin, stripe, snapshot.id, {
+          customerId: getStringId(snapshot.customer),
+        });
+        if (result.kind === "applied" && event.type === "customer.subscription.deleted") {
+          await captureSubscriptionCanceled(result.sub);
         }
         break;
       }
@@ -117,10 +104,14 @@ export async function POST(request: Request) {
         const session = event.data.object as Stripe.Checkout.Session;
         const subscriptionId = getStringId(session.subscription);
         if (!subscriptionId) break;
-        const sub = await stripe.subscriptions.retrieve(subscriptionId);
-        if (session.customer && getStringId(session.customer) !== getStringId(sub.customer))
-          throw new Error("checkout customer mismatch");
-        if (!(await syncSubscription(admin, sub, session.client_reference_id))) break;
+        const customerId = getStringId(session.customer);
+        if (session.customer && !customerId) throw new Error("checkout customer mismatch");
+        const result = await syncSubscription(admin, stripe, subscriptionId, {
+          fallbackUserId: session.client_reference_id,
+          customerId,
+        });
+        if (result.kind !== "applied") break;
+        const { sub } = result;
         if (sub.status !== "active" && sub.status !== "trialing") break;
         await captureTrialStarted(sub, session.client_reference_id);
         afterProcessed = () =>
@@ -136,31 +127,32 @@ export async function POST(request: Request) {
         const subscriptionId = invoiceSubscriptionId(invoice);
         if (!subscriptionId) break;
         if (typeof invoice.amount_paid === "number" && invoice.amount_paid <= 0) break;
-        const sub = await stripe.subscriptions.retrieve(subscriptionId);
         const firstPaidAt = invoicePaidAt(invoice);
-        if (
-          !(await syncSubscription(admin, sub, null, {
-            firstPaidAt,
-            coachAnchorDay: anchorDayFromIso(firstPaidAt),
-          }))
-        )
-          break;
-        await captureInvoicePaid(sub, invoice);
+        const result = await syncSubscription(admin, stripe, subscriptionId, {
+          customerId: getStringId(invoice.customer),
+          firstPaidAt,
+          coachAnchorDay: anchorDayFromIso(firstPaidAt),
+        });
+        if (result.kind !== "applied") break;
+        await captureInvoicePaid(result.sub, invoice, result.previouslyPaid ? null : firstPaidAt);
         break;
       }
       case "invoice.payment_failed": {
         const invoice = event.data.object as Stripe.Invoice;
         const subscriptionId = invoiceSubscriptionId(invoice);
         if (!subscriptionId) break;
-        const sub = await stripe.subscriptions.retrieve(subscriptionId);
+        const result = await syncSubscription(admin, stripe, subscriptionId, {
+          customerId: getStringId(invoice.customer),
+        });
         // Stored with the status Stripe reports. Forcing `past_due` here
         // marked a subscription whose first payment failed (`incomplete`, never
         // paid) as inside the grace, and downgraded one that had already
         // recovered when this event was retried late.
-        if (!(await syncSubscription(admin, sub))) break;
+        if (result.kind !== "applied") break;
+        const { sub } = result;
         if (sub.status !== "past_due" && sub.status !== "unpaid" && sub.status !== "incomplete")
           break;
-        await capturePaymentFailed(sub);
+        await capturePaymentFailed(sub, result.previouslyPaid);
         afterProcessed = () => sendPaymentFailedNotice({ admin, sub });
         break;
       }

@@ -42,6 +42,23 @@ function isMissingStripeResource(error: unknown): boolean {
   return maybe.code === "resource_missing" || maybe.raw?.code === "resource_missing";
 }
 
+async function readSubscription(
+  admin: ReturnType<typeof createServiceClient>,
+  userId: string,
+): Promise<SubscriptionRow | null | Response> {
+  try {
+    const { data, error } = await admin
+      .from("subscriptions")
+      .select("stripe_subscription_id, status")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (error) throw error;
+    return data as SubscriptionRow | null;
+  } catch {
+    return createApiResponse({ error: "subscription_lookup_failed" }, { status: 500 });
+  }
+}
+
 async function cancelLinkedStripeSubscription({
   admin,
   userId,
@@ -49,21 +66,8 @@ async function cancelLinkedStripeSubscription({
   admin: ReturnType<typeof createServiceClient>;
   userId: string;
 }): Promise<Response | null> {
-  const { data, error } = await admin
-    .from("subscriptions")
-    .select("stripe_subscription_id, status")
-    .eq("user_id", userId)
-    .maybeSingle();
-
-  if (error) {
-    console.error("[account/delete] failed to look up subscription", {
-      userId,
-      message: error.message,
-    });
-    return createApiResponse({ error: "subscription_lookup_failed" }, { status: 500 });
-  }
-
-  const subscription = data as SubscriptionRow | null;
+  const subscription = await readSubscription(admin, userId);
+  if (subscription instanceof Response) return subscription;
   const subscriptionId = subscription?.stripe_subscription_id?.trim();
   try {
     if (!(await closeCheckoutForDeletion(admin, userId, getStripeClient, subscriptionId ?? null))) {
@@ -72,7 +76,19 @@ async function cancelLinkedStripeSubscription({
   } catch {
     return createApiResponse({ error: "checkout_lookup_failed" }, { status: 503 });
   }
-  if (!subscriptionId || isTerminalSubscription(subscription?.status)) return null;
+
+  // Reconciliation can link a completed checkout and remove its attempt
+  // between our first read and the checkout check. Retry from a fresh view
+  // before taking either irreversible action if the link or status changed.
+  const current = await readSubscription(admin, userId);
+  if (current instanceof Response) return current;
+  if (
+    current?.stripe_subscription_id?.trim() !== subscriptionId ||
+    current?.status !== subscription?.status
+  ) {
+    return createApiResponse({ error: "checkout_pending" }, { status: 409 });
+  }
+  if (!subscriptionId || isTerminalSubscription(current?.status)) return null;
 
   let stripe: ReturnType<typeof getStripeClient>;
   try {

@@ -42,13 +42,14 @@ export async function GET(request: Request) {
       synced = 0,
       cleared = 0;
     const jobs: Array<() => Promise<void>> = [];
-    const seen = new Set<string>();
+    const seen = new Map<string, string | null>();
     for (const { user_id, stripe_subscription_id } of links.data ?? []) {
       jobs.push(async () => {
-        const sub = await stripe.subscriptions.retrieve(stripe_subscription_id);
-        if (!(await syncSubscription(admin, sub, user_id)))
-          throw new Error("subscription not reconciled");
-        seen.add(user_id + ":" + sub.id);
+        const result = await syncSubscription(admin, stripe, stripe_subscription_id, {
+          fallbackUserId: user_id,
+        });
+        if (result.kind !== "applied") throw new Error("subscription not reconciled");
+        seen.set(user_id + ":" + result.sub.id, getStringId(result.sub.customer));
         synced++;
       });
     }
@@ -67,16 +68,17 @@ export async function GET(request: Request) {
         if (session.status === "complete") {
           const id = getStringId(session.subscription);
           if (!id) throw new Error("subscription missing");
-          if (!seen.has(user_id + ":" + id)) {
-            const sub = await stripe.subscriptions.retrieve(id);
-            if (
-              getStringId(sub.customer) !== getStringId(session.customer) ||
-              !(await syncSubscription(admin, sub, user_id))
-            ) {
-              throw new Error("checkout not reconciled");
-            }
-            synced++;
-          }
+          const customerId = getStringId(session.customer);
+          if (!customerId) throw new Error("checkout customer missing");
+          const linkedCustomer = seen.get(user_id + ":" + id);
+          if (linkedCustomer === undefined) {
+            const result = await syncSubscription(admin, stripe, id, {
+              fallbackUserId: user_id,
+              customerId,
+            });
+            if (result.kind === "ignored") throw new Error("checkout not reconciled");
+            if (result.kind === "applied") synced++;
+          } else if (linkedCustomer !== customerId) throw new Error("checkout customer mismatch");
         } else if (session.status !== "expired") return;
         const { error } = await admin
           .from("stripe_checkout_attempts")

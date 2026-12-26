@@ -98,6 +98,48 @@ describe("/api/account/delete", () => {
     expect(res.status).toBe(409);
     expect(mocks.deleteUser).not.toHaveBeenCalled();
     expect(mocks.cancelSubscription).not.toHaveBeenCalled();
+    expect(mocks.subscriptionQuery).toHaveBeenCalledOnce();
+  });
+
+  const active = { stripe_subscription_id: "sub_a", status: "active" };
+  const canceled = { ...active, status: "canceled" };
+  it.each([
+    ["appears", null, active],
+    ["disappears", active, null],
+    ["changes link", active, { ...active, stripe_subscription_id: "sub_b" }],
+    ["becomes active", canceled, active],
+    ["becomes terminal", active, canceled],
+  ] as const)(
+    "stops if the subscription %s during checkout cleanup",
+    async (scenario, before, after) => {
+      mocks.getUser.mockResolvedValueOnce({ data: { user: { id: "fixture-" + scenario } } });
+      mocks.subscriptionQuery.mockReturnValue(query({ data: before, error: null }));
+      mocks.closeCheckout.mockImplementationOnce(async () => {
+        // A webhook or reconciliation completed before checkout cleanup returned.
+        mocks.subscriptionQuery.mockReturnValue(query({ data: after, error: null }));
+        return true;
+      });
+      const response = await POST(makeRequest());
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toEqual({ error: "checkout_pending" });
+      expect(mocks.subscriptionQuery).toHaveBeenCalledTimes(2);
+      expect(mocks.cancelSubscription).not.toHaveBeenCalled();
+      expect(mocks.deleteUser).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["returned", "thrown"])("stops when the second lookup has a %s error", async (mode) => {
+    mocks.subscriptionQuery.mockReturnValueOnce(query({ data: active, error: null }));
+    const error = new Error("database unavailable");
+    const secondRead = query({ data: null, error });
+    if (mode === "thrown") secondRead.maybeSingle = vi.fn().mockRejectedValue(error);
+    mocks.subscriptionQuery.mockReturnValueOnce(secondRead);
+    const response = await POST(makeRequest());
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: "subscription_lookup_failed" });
+    expect(mocks.closeCheckout).toHaveBeenCalledOnce();
+    expect(mocks.cancelSubscription).not.toHaveBeenCalled();
+    expect(mocks.deleteUser).not.toHaveBeenCalled();
   });
 
   it("cancels an active Stripe subscription before deleting the user", async () => {

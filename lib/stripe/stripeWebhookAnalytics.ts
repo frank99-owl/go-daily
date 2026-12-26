@@ -5,12 +5,7 @@ import type Stripe from "stripe";
 
 import { captureServerEvent } from "@/lib/posthog/server";
 import { inferPlanFromPriceId } from "@/lib/stripe/server";
-import { getStringId } from "@/lib/stripe/stripeWebhookHelpers";
-
-function toIsoOrNull(epochSeconds: number | null | undefined): string | null {
-  if (!epochSeconds) return null;
-  return new Date(epochSeconds * 1000).toISOString();
-}
+import { getStringId, toIsoOrNull } from "@/lib/stripe/stripeWebhookHelpers";
 
 function subscriptionInterval(sub: Stripe.Subscription): "monthly" | "yearly" | "unknown" {
   const interval = sub.items.data[0]?.price?.recurring?.interval;
@@ -46,16 +41,14 @@ export async function captureTrialStarted(
   });
 }
 
-export async function captureInvoicePaid(sub: Stripe.Subscription, invoice: Stripe.Invoice) {
+export async function captureInvoicePaid(
+  sub: Stripe.Subscription,
+  invoice: Stripe.Invoice,
+  firstPaidAt: string | null,
+) {
   const revenueUsd =
     typeof invoice.amount_paid === "number" ? Math.round(invoice.amount_paid) / 100 : null;
   const currency = typeof invoice.currency === "string" ? invoice.currency : null;
-  const firstPaidAt =
-    typeof invoice.status_transitions?.paid_at === "number"
-      ? toIsoOrNull(invoice.status_transitions.paid_at)
-      : typeof invoice.created === "number"
-        ? toIsoOrNull(invoice.created)
-        : null;
 
   await captureServerEvent({
     distinctId: subscriptionDistinctId(sub),
@@ -67,7 +60,7 @@ export async function captureInvoicePaid(sub: Stripe.Subscription, invoice: Stri
     },
   });
 
-  if (sub.trial_end && firstPaidAt) {
+  if (invoice.amount_paid > 0 && sub.trial_end && firstPaidAt) {
     const trialEndIso = toIsoOrNull(sub.trial_end);
     if (trialEndIso && firstPaidAt >= trialEndIso) {
       await captureServerEvent({
@@ -83,7 +76,7 @@ export async function captureInvoicePaid(sub: Stripe.Subscription, invoice: Stri
   }
 }
 
-export async function capturePaymentFailed(sub: Stripe.Subscription) {
+export async function capturePaymentFailed(sub: Stripe.Subscription, previouslyPaid: boolean) {
   const props = subscriptionAnalyticsProps(sub);
   await captureServerEvent({
     distinctId: subscriptionDistinctId(sub),
@@ -91,7 +84,7 @@ export async function capturePaymentFailed(sub: Stripe.Subscription) {
     properties: props,
   });
 
-  if (sub.trial_end) {
+  if (sub.trial_end && !previouslyPaid) {
     await captureServerEvent({
       distinctId: subscriptionDistinctId(sub),
       event: "trial_abandoned",
