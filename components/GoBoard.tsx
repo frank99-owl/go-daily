@@ -560,7 +560,7 @@ export function GoBoard({
   return (
     <div
       ref={wrapRef}
-      className="flex justify-center rounded-lg focus:outline-none focus-visible:ring-1 focus-visible:ring-ink/30 focus-visible:ring-offset-4 focus-visible:ring-offset-paper"
+      className="flex aspect-square justify-center rounded-lg focus:outline-none focus-visible:ring-1 focus-visible:ring-ink/30 focus-visible:ring-offset-4 focus-visible:ring-offset-paper"
       style={{ width: maxPx, maxWidth: "100%" }}
       tabIndex={keyboardEnabled ? 0 : -1}
       onKeyDown={handleKeyDown}
@@ -574,7 +574,7 @@ export function GoBoard({
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
-        className="rounded-md shadow-sm touch-pan-y touch-pinch-zoom select-none cursor-none"
+        className="aspect-square w-full max-w-full rounded-md shadow-sm touch-pan-y touch-pinch-zoom select-none cursor-none"
         aria-hidden={keyboardEnabled || undefined}
         aria-label={label ?? `Go board, ${size} by ${size}`}
         role="img"

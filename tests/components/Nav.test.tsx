@@ -58,6 +58,17 @@ describe("Nav", () => {
     expect(screen.getAllByText("Home")).toHaveLength(1);
   });
 
+  it("closes the mobile menu on Escape and returns keyboard focus", () => {
+    render(<Nav />);
+    const toggle = screen.getByRole("button", { name: "Menu" });
+    fireEvent.click(toggle);
+    const link = screen.getAllByText("Home")[1];
+    link.focus();
+    fireEvent.keyDown(link, { key: "Escape" });
+    expect(toggle).toHaveFocus();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("opens the mobile menu and closes it when a link is clicked", () => {
     render(<Nav />);
     const toggle = screen.getByRole("button", { name: "Menu" });

@@ -135,7 +135,7 @@ export function DemoGameBoard({
       : (snapshot.lastMove ?? undefined);
 
   return (
-    <div className="relative">
+    <div className="relative w-full max-w-[560px]">
       <GoBoard
         size={19}
         stones={snapshot.stones}

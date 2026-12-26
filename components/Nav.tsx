@@ -1,7 +1,7 @@
 "use client";
 
 import { Menu, X } from "lucide-react";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 
 import { LocalizedLink } from "@/components/LocalizedLink";
 import { useLocale } from "@/lib/i18n/i18n";
@@ -12,7 +12,28 @@ import { UserMenu } from "./UserMenu";
 export function Nav() {
   const { t, locale } = useLocale();
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    function dismiss(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+        menuButton.current?.focus();
+      }
+    }
+    document.addEventListener("keydown", dismiss);
+    return () => document.removeEventListener("keydown", dismiss);
+  }, [menuOpen]);
   const isCjk = locale === "zh" || locale === "ja" || locale === "ko";
+
+  // At md the full row pushes the last controls off-screen. The link
+  // labels need different amounts of room in the four locales.
+  const [wideNav, compactNav] =
+    locale === "en"
+      ? ["xl:flex", "xl:hidden"]
+      : locale === "ja"
+        ? ["min-[1080px]:flex", "min-[1080px]:hidden"]
+        : ["min-[900px]:flex", "min-[900px]:hidden"];
 
   const linkBase = [
     "whitespace-nowrap hover:text-[var(--color-accent)] transition-colors duration-500",
@@ -38,10 +59,10 @@ export function Nav() {
         >
           GO-DAILY
         </LocalizedLink>
-        {/* gap-5 below md keeps the right-side items from crowding while the
-            widest locale (en "SIGN IN") still clears the logo by ~37px. */}
-        <div className="flex flex-1 items-center justify-end gap-5 md:gap-4">
-          <nav className="ml-12 hidden flex-nowrap items-center gap-7 text-xs font-light uppercase text-white/60 md:flex lg:ml-16 lg:gap-9 xl:gap-10">
+        <div className="flex flex-1 items-center justify-end gap-2 min-[352px]:gap-5 md:gap-4">
+          <nav
+            className={`ml-12 hidden flex-nowrap items-center gap-7 text-xs font-light uppercase text-white/60 lg:ml-16 lg:gap-9 xl:gap-10 ${wideNav}`}
+          >
             {links.map(([href, label]) => (
               <LocalizedLink key={href} href={href} className={linkBase}>
                 {label}
@@ -64,8 +85,9 @@ export function Nav() {
           <div className="hidden w-2 md:block" />
           <LanguageToggle />
           <button
+            ref={menuButton}
             type="button"
-            className="flex h-10 w-10 items-center justify-center text-white/70 transition-colors hover:text-white md:hidden"
+            className={`flex h-10 w-10 items-center justify-center text-white/70 transition-colors hover:text-white ${compactNav}`}
             aria-label={t.nav.menu}
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((open) => !open)}
@@ -75,7 +97,9 @@ export function Nav() {
         </div>
       </div>
       {menuOpen && (
-        <nav className="flex flex-col border-t border-white/5 bg-black/40 px-4 pb-3 pt-1 text-xs font-light uppercase text-white/60 backdrop-blur-xl md:hidden">
+        <nav
+          className={`flex max-h-[calc(100dvh-4rem)] flex-col overflow-y-auto border-t border-white/5 bg-black/40 px-4 pb-3 pt-1 text-xs font-light uppercase text-white/60 backdrop-blur-xl ${compactNav}`}
+        >
           {links.map(([href, label]) => (
             <LocalizedLink
               key={href}

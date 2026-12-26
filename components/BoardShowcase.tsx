@@ -48,17 +48,15 @@ export function BoardShowcase() {
   }, []);
 
   return (
-    // Hidden below md: the fixed 560px board column would force horizontal
-    // overflow on phones and break the mobile layout viewport.
+    // On tablets both columns must shrink. Keep the 560px board on desktop.
     <section
       id="board-showcase"
       ref={sectionRef}
-      className="sticky top-0 min-h-screen z-20 hidden md:flex items-center bg-paper"
+      className="sticky top-0 min-h-screen z-20 hidden md:flex items-center overflow-x-clip bg-paper"
     >
       <div
-        className="grid mx-auto w-full"
+        className="grid mx-auto w-full grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] lg:grid-cols-[1fr_560px]"
         style={{
-          gridTemplateColumns: "1fr 560px",
           gap: "80px",
           maxWidth: "1280px",
           padding: "0 48px",
@@ -125,7 +123,7 @@ export function BoardShowcase() {
 
         {/* Right: board */}
         <motion.div
-          className="flex items-center"
+          className="flex min-w-0 items-center"
           animate={{
             opacity: visible ? 1 : 0,
             x: visible ? 0 : 120,
