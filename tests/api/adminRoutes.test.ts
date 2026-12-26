@@ -31,7 +31,11 @@ vi.mock("@/lib/supabase/service", () => ({
   createServiceClient: mocks.createServiceClient,
 }));
 
-import { DELETE as grantsDELETE, POST as grantsPOST } from "@/app/api/admin/grants/route";
+import {
+  DELETE as grantsDELETE,
+  GET as grantsGET,
+  POST as grantsPOST,
+} from "@/app/api/admin/grants/route";
 import { GET as opsGET } from "@/app/api/admin/ops/route";
 import { GET as verifyGET, POST as verifyPOST } from "@/app/api/admin/verify/route";
 
@@ -271,6 +275,27 @@ describe("admin routes", () => {
   });
 
   describe("/api/admin/grants", () => {
+    it("keeps database messages out of grant responses and 5xx reporting", async () => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const failure = { error: { message: "private grant detail" } };
+      mocks.serviceFrom.mockReturnValueOnce(readQuery(failure));
+      mocks.upsertGrant.mockResolvedValueOnce(failure);
+      mocks.deleteEq.mockResolvedValueOnce(failure);
+      const grant = { email: "user@example.com", days: 3 };
+      try {
+        const list = await grantsGET();
+        const add = await grantsPOST(jsonRequest("/api/admin/grants", grant));
+        const revoke = await grantsDELETE(deleteRequest({ email: grant.email }));
+        for (const result of [list, add, revoke]) expect(result.status).toBe(500);
+        expect(await list.json()).toEqual({ error: "grants_lookup_failed" });
+        expect(await add.json()).toEqual({ error: "grant_save_failed" });
+        expect(await revoke.json()).toEqual({ error: "grant_revoke_failed" });
+        expect(JSON.stringify(log.mock.calls)).not.toContain(failure.error.message);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
     it("rejects cross-origin grant writes before auth lookup", async () => {
       const response = await grantsPOST(
         jsonRequest(

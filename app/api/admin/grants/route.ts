@@ -29,7 +29,7 @@ export async function GET() {
     .order("created_at", { ascending: false });
 
   if (error) {
-    return createApiResponse({ error: error.message }, { status: 500 });
+    return createApiResponse({ error: "grants_lookup_failed" }, { status: 500 });
   }
 
   return createApiResponse({ grants: data ?? [] });
@@ -64,7 +64,7 @@ export async function POST(request: Request) {
   );
 
   if (error) {
-    return createApiResponse({ error: error.message }, { status: 500 });
+    return createApiResponse({ error: "grant_save_failed" }, { status: 500 });
   }
 
   return createApiResponse({ ok: true, email, expires_at: expiresAt });
@@ -89,7 +89,7 @@ export async function DELETE(request: Request) {
   const { error } = await admin.from("manual_grants").delete().eq("email", email);
 
   if (error) {
-    return createApiResponse({ error: error.message }, { status: 500 });
+    return createApiResponse({ error: "grant_revoke_failed" }, { status: 500 });
   }
 
   return createApiResponse({ ok: true });

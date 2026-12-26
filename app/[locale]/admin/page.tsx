@@ -62,6 +62,8 @@ export default function AdminPage() {
 
   const [grants, setGrants] = useState<Grant[]>([]);
   const [grantsLoading, setGrantsLoading] = useState(false);
+  const [grantsError, setGrantsError] = useState("");
+  const [revoking, setRevoking] = useState(false);
   const [ops, setOps] = useState<OpsSummary | null>(null);
   const [opsLoading, setOpsLoading] = useState(false);
   const [opsError, setOpsError] = useState("");
@@ -74,10 +76,14 @@ export default function AdminPage() {
 
   const loadGrants = useCallback(async () => {
     setGrantsLoading(true);
+    setGrantsError("");
     try {
       const res = await fetch("/api/admin/grants");
       const data = (await res.json()) as { grants?: Grant[] };
-      if (data.grants) setGrants(data.grants);
+      if (!res.ok || !Array.isArray(data.grants)) throw new Error("grants unavailable");
+      setGrants(data.grants);
+    } catch {
+      setGrantsError("Could not load grants. The list may be out of date.");
     } finally {
       setGrantsLoading(false);
     }
@@ -157,13 +163,21 @@ export default function AdminPage() {
   }
 
   async function handleRevoke(email: string) {
-    if (!confirm(`Revoke Pro access for ${email}?`)) return;
-    await fetch("/api/admin/grants", {
-      method: "DELETE",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email }),
-    });
-    void loadGrants();
+    if (revoking || !confirm(`Revoke Pro access for ${email}?`)) return;
+    setRevoking(true);
+    try {
+      const res = await fetch("/api/admin/grants", {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      if (!res.ok) throw new Error("revoke failed");
+      await loadGrants();
+    } catch {
+      setGrantsError("Could not confirm revocation. Reload the list before trying again.");
+    } finally {
+      setRevoking(false);
+    }
   }
 
   if (loading) {
@@ -359,10 +373,18 @@ export default function AdminPage() {
       {/* Grants list */}
       <div className="rounded-xl border border-white/10 bg-white/5 p-6">
         <h2 className="text-sm font-medium text-white/80 mb-4">Active Grants</h2>
+        {grantsError && (
+          <p className="mb-3 text-sm text-red-400" role="alert">
+            {grantsError}{" "}
+            <button type="button" onClick={loadGrants} className="underline">
+              Reload grants
+            </button>
+          </p>
+        )}
         {grantsLoading ? (
           <p className="text-sm text-white/50">Loading…</p>
         ) : grants.length === 0 ? (
-          <p className="text-sm text-white/50">No grants yet.</p>
+          !grantsError && <p className="text-sm text-white/50">No grants yet.</p>
         ) : (
           <div className="space-y-3">
             {grants.map((g) => {
@@ -385,7 +407,8 @@ export default function AdminPage() {
                   <button
                     type="button"
                     onClick={() => handleRevoke(g.email)}
-                    className="rounded px-3 py-1 text-xs text-red-400 hover:bg-red-400/10"
+                    disabled={revoking || !!grantsError}
+                    className="rounded px-3 py-1 text-xs text-red-400 hover:bg-red-400/10 disabled:opacity-50"
                   >
                     Revoke
                   </button>
