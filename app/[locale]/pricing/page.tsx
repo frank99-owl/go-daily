@@ -2,10 +2,9 @@ import type { Metadata } from "next";
 
 import type { ViewerPlan } from "@/lib/entitlements";
 import { resolveViewerPlan } from "@/lib/entitlementsServer";
-import { localePath } from "@/lib/i18n/localePath";
-import { getMessages } from "@/lib/i18n/metadata";
-import { buildHreflangAlternates } from "@/lib/siteUrl";
+import { getMessages, publicPageMetadata } from "@/lib/i18n/metadata";
 import { isTerminalSubscription } from "@/lib/stripe/billingStatus";
+import { getStripeTrialDays } from "@/lib/stripe/server";
 import { isAuthSessionMissingError } from "@/lib/supabase/authErrors";
 import { createClient } from "@/lib/supabase/server";
 import type { Locale } from "@/types";
@@ -23,17 +22,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { locale } = await params;
   const t = getMessages(locale);
-  const path = localePath(locale, "/pricing");
-  return {
-    title: t.metadata.pricing.title,
-    description: t.metadata.pricing.description,
-    alternates: { canonical: path, languages: buildHreflangAlternates("/pricing") },
-    openGraph: {
-      title: t.metadata.pricing.title,
-      description: t.metadata.pricing.description,
-      url: path,
-    },
-  };
+  return publicPageMetadata(locale, "/pricing", t.metadata.pricing);
 }
 
 export default async function PricingPage({ params }: { params: Promise<{ locale: Locale }> }) {
@@ -42,8 +31,9 @@ export default async function PricingPage({ params }: { params: Promise<{ locale
   let viewerPlan: ViewerPlan = "guest";
   let hasBillingPortal = false;
   let billingPending = false;
-  // Checkout grants the trial only to an account with no subscription history.
-  let trialAvailable = true;
+  let billingUnavailable = false;
+  // Avoid promising a trial when a lookup could not confirm eligibility.
+  let trialAvailable = false;
 
   try {
     const supabase = await createClient();
@@ -53,7 +43,10 @@ export default async function PricingPage({ params }: { params: Promise<{ locale
     } = await supabase.auth.getUser();
 
     if (userErr && !isAuthSessionMissingError(userErr)) {
-      console.error("[pricing] failed to fetch user", userErr.message);
+      billingUnavailable = true;
+      console.error("[pricing] failed to fetch user");
+    } else if (!user) {
+      trialAvailable = true;
     }
 
     if (user) {
@@ -63,20 +56,23 @@ export default async function PricingPage({ params }: { params: Promise<{ locale
         .eq("user_id", user.id)
         .maybeSingle();
       if (subErr) {
-        console.error("[pricing] failed to read subscription", subErr.message);
+        billingUnavailable = true;
+        console.error("[pricing] failed to read subscription");
       }
       viewerPlan = await resolveViewerPlan({
         user,
         subscriptionStatus: subscription?.status ?? null,
         subscriptionCurrentPeriodEnd: subscription?.current_period_end ?? null,
         email: user.email,
+        requireGrantCheck: true,
       });
       hasBillingPortal = Boolean(subscription?.stripe_customer_id);
       billingPending = Boolean(subscription && !isTerminalSubscription(subscription.status));
-      trialAvailable = !subscription && !subErr;
+      trialAvailable = !userErr && !subscription && !subErr && viewerPlan === "free";
     }
-  } catch (error) {
-    console.error("[pricing] supabase check failed", error);
+  } catch {
+    billingUnavailable = true;
+    console.error("[pricing] supabase check failed");
   }
 
   return (
@@ -85,8 +81,9 @@ export default async function PricingPage({ params }: { params: Promise<{ locale
         viewerPlan={viewerPlan}
         locale={locale}
         hasBillingPortal={hasBillingPortal}
-        trialAvailable={trialAvailable}
+        trialDays={trialAvailable ? getStripeTrialDays() : 0}
         billingPending={billingPending}
+        billingUnavailable={billingUnavailable}
       />
     </div>
   );

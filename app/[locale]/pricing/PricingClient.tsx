@@ -21,15 +21,17 @@ export function PricingClient({
   viewerPlan,
   locale,
   hasBillingPortal = false,
-  trialAvailable = true,
+  trialDays,
   billingPending = false,
+  billingUnavailable = false,
 }: {
   viewerPlan: ViewerPlan;
   locale: Locale;
   hasBillingPortal?: boolean;
-  /** False for an account that has subscribed before: checkout charges at once. */
-  trialAvailable?: boolean;
+  /** Zero when the trial is disabled or unavailable for this account. */
+  trialDays: number;
   billingPending?: boolean;
+  billingUnavailable?: boolean;
 }) {
   const { t } = useLocale();
   const copy = t.pricing;
@@ -139,8 +141,10 @@ export function PricingClient({
           <h2 className="text-xl font-semibold text-white">{planName}</h2>
           <span className="text-2xl text-[var(--color-accent)]">{price}</span>
         </div>
-        {trialAvailable && !needsBilling ? (
-          <p className="mt-1 text-xs text-white/45">{copy.trial}</p>
+        {trialDays > 0 && !needsBilling && !billingUnavailable ? (
+          <p className="mt-1 text-xs text-white/45">
+            {copy.trial.replace("{{days}}", String(trialDays))}
+          </p>
         ) : null}
 
         <ul className="mt-5 flex flex-col gap-2.5">
@@ -153,7 +157,11 @@ export function PricingClient({
         </ul>
 
         <div className="mt-6 flex flex-col gap-3">
-          {viewerPlan === "guest" ? (
+          {billingUnavailable ? (
+            <p className="text-sm text-[color:var(--color-warn)]" role="alert">
+              {copy.planUnavailable}
+            </p>
+          ) : viewerPlan === "guest" ? (
             <GuestCta copy={copy} locale={locale} />
           ) : viewerPlan === "free" && needsBilling ? (
             <LocalizedLink

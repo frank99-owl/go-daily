@@ -78,6 +78,23 @@ describe("resolveViewerPlan", () => {
     ).resolves.toBe("pro");
   });
 
+  it.each([
+    ["2020-01-31T23:59:59.999Z", "pro"],
+    ["2020-02-01T00:00:00.000Z", "free"],
+    ["2020-02-01T00:00:00.001Z", "free"],
+  ])("uses the same clock for Stripe grace and manual expiry at %s", async (now, plan) => {
+    grantRow.value = { expires_at: "2020-02-01T00:00:00.000Z" };
+    await expect(
+      resolveViewerPlan({
+        user,
+        subscriptionStatus: "past_due",
+        subscriptionCurrentPeriodEnd: "2020-01-01T00:00:00.000Z",
+        email: "demo@example.com",
+        now: new Date(now),
+      }),
+    ).resolves.toBe(plan);
+  });
+
   it("falls back to free when the manual grant is expired or unavailable", async () => {
     grantRow.value = { expires_at: "2000-01-01T00:00:00.000Z" };
     await expect(

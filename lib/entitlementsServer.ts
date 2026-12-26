@@ -16,7 +16,8 @@ export async function resolveViewerPlan({
   subscriptionCurrentPeriodEnd,
   email,
   admin,
-  now,
+  now = new Date(),
+  requireGrantCheck = false,
 }: {
   user: Pick<User, "id"> | null;
   subscriptionStatus: string | null | undefined;
@@ -24,6 +25,8 @@ export async function resolveViewerPlan({
   email?: string | null;
   admin?: ServiceClient;
   now?: Date;
+  /** A purchase screen must not treat an unknown manual grant as a Free account. */
+  requireGrantCheck?: boolean;
 }): Promise<ViewerPlan> {
   const basePlan = getViewerPlan({
     user,
@@ -36,17 +39,19 @@ export async function resolveViewerPlan({
 
   try {
     const serviceClient = admin ?? createServiceClient();
-    const { data } = await serviceClient
+    const { data, error } = await serviceClient
       .from("manual_grants")
       .select("expires_at")
       .eq("email", email.toLowerCase())
       .maybeSingle();
 
-    if (data && new Date(data.expires_at) > new Date()) {
+    if (error) throw error;
+    if (data && new Date(data.expires_at) > now) {
       return "pro";
     }
   } catch {
-    // If the query fails, fall back to the base plan.
+    if (requireGrantCheck) throw new Error("manual_grant_lookup_failed");
+    // All other entitlement checks retain the conservative base plan.
   }
 
   return basePlan;

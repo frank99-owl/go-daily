@@ -18,7 +18,12 @@ vi.mock("next/navigation", () => ({
 function renderPricing(viewerPlan: "guest" | "free" | "pro", hasBillingPortal = false) {
   return render(
     <LocaleProvider initialLocale="zh">
-      <PricingClient viewerPlan={viewerPlan} locale="zh" hasBillingPortal={hasBillingPortal} />
+      <PricingClient
+        viewerPlan={viewerPlan}
+        locale="zh"
+        hasBillingPortal={hasBillingPortal}
+        trialDays={viewerPlan === "pro" ? 0 : 3}
+      />
     </LocaleProvider>,
   );
 }
@@ -66,18 +71,50 @@ describe("PricingClient", () => {
   // Checkout grants the trial once per account, so the page must not promise
   // it to someone who will be charged at once.
   describe("trial line", () => {
+    it("withholds checkout and trial copy when the plan could not be confirmed", () => {
+      render(
+        <LocaleProvider initialLocale="en">
+          <PricingClient viewerPlan="free" locale="en" trialDays={3} billingUnavailable />
+        </LocaleProvider>,
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(/verify your plan/);
+      expect(screen.queryByText(/trial with a payment card/)).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /Start (monthly|yearly) plan/i }),
+      ).not.toBeInTheDocument();
+    });
+
     it("shows the trial to an account that has never subscribed", () => {
       renderPricing("free");
       expect(screen.getByText("包含 3 天银行卡试用期。")).toBeTruthy();
     });
 
-    it("hides the trial from an account that has subscribed before", () => {
+    it.each([
+      ["zh", "包含 14 天银行卡试用期。"],
+      ["en", "14-day trial with a payment card."],
+      ["ja", "14 日間のカード試用付き。"],
+      ["ko", "14일 카드 체험 포함."],
+    ] as const)("shows the configured duration in %s", (locale, trial) => {
       render(
-        <LocaleProvider initialLocale="zh">
-          <PricingClient viewerPlan="free" locale="zh" hasBillingPortal trialAvailable={false} />
+        <LocaleProvider initialLocale={locale}>
+          <PricingClient viewerPlan="free" locale={locale} trialDays={14} />
         </LocaleProvider>,
       );
-      expect(screen.queryByText("包含 3 天银行卡试用期。")).toBeNull();
+      expect(screen.getByText(trial)).toBeInTheDocument();
+    });
+
+    it.each([false, true])("hides a zero-day trial with billing history %s", (hasBillingPortal) => {
+      render(
+        <LocaleProvider initialLocale="zh">
+          <PricingClient
+            viewerPlan="free"
+            locale="zh"
+            hasBillingPortal={hasBillingPortal}
+            trialDays={0}
+          />
+        </LocaleProvider>,
+      );
+      expect(screen.queryByText(/银行卡试用期/)).toBeNull();
       // The plan is still on offer, only without the trial.
       expect(screen.getByRole("button", { name: /开始月付计划/ })).toBeTruthy();
     });
@@ -86,7 +123,13 @@ describe("PricingClient", () => {
   it("offers the account page instead of another checkout during collection", () => {
     render(
       <LocaleProvider initialLocale="zh">
-        <PricingClient viewerPlan="free" locale="zh" hasBillingPortal billingPending />
+        <PricingClient
+          viewerPlan="free"
+          locale="zh"
+          hasBillingPortal
+          billingPending
+          trialDays={3}
+        />
       </LocaleProvider>,
     );
     expect(screen.getByRole("link").getAttribute("href")).toBe("/zh/account");
