@@ -1,5 +1,11 @@
 # Repository Guide for AI Coding Agents
 
+## Runtime and visual guardrails
+
+Use Node.js 24.x from `mise.toml`. Run `mise exec -- node -v` before installing dependencies. Use `mise run check` for local checks and `mise run e2e` for production-build browser tests in an isolated environment with test configuration. CI also runs npm audit and a production build.
+
+Preserve the existing visual identity and UI/UX. Unless Frank explicitly requests a design change, only change visible styles to fix a reproduced obstruction, clipping, overflow or unusable control. Compare the affected view and a working viewport before and after. Keep typography, colors, spacing and board presentation unchanged elsewhere.
+
 ## Quick Orientation
 
 **What**: go-daily — a daily Go (围棋) puzzle platform with DeepSeek-backed streaming AI coaching (`coachPrompt.ts`, personas, quotas), 4-language i18n (zh/en/ja/ko), and Stripe subscriptions.
@@ -50,7 +56,7 @@ All core logic lives in `lib/` organized by domain:
 ## Testing
 
 ```bash
-npm run test          # Run all (106 files, 1038 cases as of 2026-09-16)
+npm run test          # Run all Vitest tests
 npm run test:watch    # Watch mode
 npm run test:coverage # Coverage + ratchet thresholds (this is what CI runs)
 npm run eval:coach    # Coach behavioral eval — dry run by default
@@ -94,7 +100,7 @@ Changes to the coach system prompt or a persona brief require an eval case in `e
 - **i18n key drift**: Always run `npm run validate:messages` before committing. Keys must match across all 4 locale files in `content/messages/`.
 - **Coach eligibility**: Not all puzzles support coaching. Check `content/data/coachBasicEligibleIds.json`, `content/data/coachReadyIds.json`, `content/data/variationGroups.json`, and `lib/coach/coachEligibility.ts`.
 - **Stripe webhook idempotency**: Events are logged in `stripe_events` before processing. Never bypass this.
-- **Production migrations are applied by hand**: nothing runs `supabase/migrations/` against production on deploy, and in 2026-09 two of them (0008, 0009) turned out never to have been applied — `/api/profile/training-level` returned 500 from May to October. After adding a migration, apply it to production (Supabase MCP `apply_migration` or the SQL editor), then run `npm run preflight:prod -- --check-remote` to confirm the columns. The expected columns live in `scripts/supabaseSchema.ts`, and `tests/scripts/supabaseSchema.test.ts` fails if that list falls behind the migrations. Policies and grants are invisible to that check; confirm them with SQL or the Supabase security advisor.
+- **Production migrations are applied by hand**: nothing runs `supabase/migrations/` against production on deploy, and in 2026-09 two of them (0008, 0009) turned out never to have been applied — `/api/profile/training-level` returned 500 from May to October. After adding a migration, check it locally and report the pending production step. Apply it to production (Supabase MCP `apply_migration` or the SQL editor) only after Frank explicitly approves the target and change. Then run `npm run preflight:prod -- --check-remote` to confirm the columns. The expected columns live in `scripts/supabaseSchema.ts`, and `tests/scripts/supabaseSchema.test.ts` fails if that list falls behind the migrations. Policies and grants are invisible to that check; confirm them with SQL or the Supabase security advisor.
 - **Handled 5xx responses are logged through `createApiResponse`**: a route that catches a failure and answers 500 never throws, so nothing else records it — that is how `/api/profile/training-level` returned 500 from May to October 2026 unnoticed. `createApiResponse` (`lib/apiHeaders.ts`) writes one `[api-5xx]` line with the status and error code for every status ≥ 500, visible in the Vercel runtime logs. It also records the same failure in PostHog as `api_server_error` (`httpStatus`, `errorCode`), sent with `after()` so it survives the function freezing — that copy outlives the one-hour log window and can alert. Keep answering errors through it and keep `error` a short stable code rather than a raw message. (Sentry was removed in 2026-10; there is no external error tracker. `.github/workflows/uptime.yml` probes production on a 30-minute schedule — which GitHub runs only a few times a day — and keeps an issue open while it fails.)
 - **Three-tier storage**: Anonymous users use LocalStorage only. Logged-in users double-write to LocalStorage + IndexedDB queue, then sync to Supabase.
 - **Environment variables**: See `.env.example` for the full list. Never commit `.env.local`. Server-only secrets must NOT use `NEXT_PUBLIC_` prefix.

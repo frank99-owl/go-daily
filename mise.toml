@@ -1,0 +1,20 @@
+[tools]
+node = "24"
+
+[tasks.check]
+description = "Check code, content, agent instructions and coverage"
+run = """
+set -e
+npm run format:check
+npm run lint
+npm run validate:puzzles
+npm run validate:messages
+npm run validate:context
+node_modules/.bin/tsc --noEmit
+npm run typecheck:scripts
+npm run test:coverage
+"""
+
+[tasks.e2e]
+description = "Build and run Playwright against a local production server"
+run = "npm run build && npm run test:e2e"

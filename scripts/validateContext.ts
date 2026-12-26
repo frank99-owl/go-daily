@@ -70,6 +70,10 @@ const CRITICAL_INVARIANTS: { id: string; pattern: RegExp }[] = [
   { id: "i18n key parity", pattern: /validate:messages/ },
   { id: "production migrations are applied by hand, then verified", pattern: /--check-remote/ },
   { id: "handled 5xx responses are logged via createApiResponse", pattern: /createApiResponse/ },
+  {
+    id: "preserve go-daily's existing UI/UX",
+    pattern: /preserve the existing visual identity and UI\/UX/i,
+  },
 ];
 
 function read(file: ContextFile): string {

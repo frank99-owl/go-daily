@@ -49,7 +49,9 @@ npm run eval:coach                 # dry run — confirms wiring, no API calls
 npm run test -- tests/evals/coach  # the harness's own unit tests
 ```
 
-## Step 5 — Run the eval live
+## Step 5 — Live evaluation
+
+Run local checks first. Live requests, retries and calibration require Frank's explicit approval of the scope and cost. If approval is missing, report the dry-run call count and mark live verification pending. Complete the remaining local checks. Do not claim a verified behavior change until live results are available.
 
 ```bash
 npm run eval:coach -- --live
@@ -64,8 +66,7 @@ mis-specified, say so explicitly and explain why before changing it.
 
 Because the graders include model calls, a single failure can be noise: re-run
 the failing case alone (`--live --case=<id>`) before concluding anything — and
-run it several times. One failure in five is noise; three in four is a
-behavior.
+repeat only within the approved budget. Report the observed failure rate and uncertainty.
 
 Read the per-case generation stats before reading the verdict. A failing
 `generation-budget` grade, `finish_reason: length`, or an empty reply means the
@@ -83,13 +84,12 @@ npm run eval:coach -- --live --calibrate
 If a judge disagrees with its labeled examples, the rubric is the problem: fix
 it in `evals/coach/graders.ts`, add the misjudged reply to
 `evals/coach/judgeCalibration.ts` with its correct label and a `because`, and
-calibrate again until every example matches on every run. Only then re-run the
+calibrate again within the approved budget. Report any remaining disagreement. Only then re-run the
 failing case.
 
 ## Step 6 — Report
 
-Report the before/after eval results and the cost (the dry run prints the call
-count). Then run `/verify`.
+Run `/verify` once. Report available before/after results, actual cost if known, estimated calls separately, and any pending live checks.
 
 Do not deploy, push, or change any production configuration — that needs
 Frank's explicit approval.

@@ -6,7 +6,7 @@ allowed-tools: Bash, Read, Edit, Grep, Glob
 
 Re-sync the project's context layer after: $ARGUMENTS
 
-This repository carries two always-on agent context files and 46 documents
+This repository carries two always-on agent context files and documentation
 across four locales. They are prose, so they rot silently — and an agent
 reading a stale map writes the mistake into code rather than into a review
 comment. `npm run validate:context` catches the mechanical half of that; this
@@ -31,9 +31,8 @@ that explains the absence** — never to silence a real finding.
 
 These drift constantly and no script catches them:
 
-- **Test counts** in `AGENTS.md` and `docs/*/OPERATIONS_QA.md`. Get the real
-  numbers from `npm run test` and `npm run test:e2e`; do not carry old ones
-  forward.
+- When publishing test counts, use fresh results from the relevant suite.
+  Omit unverified counts. Keep required CI and E2E checks in force.
 - **New invariants.** If the change added a rule an agent must not violate —
   a new dedup key, a new service-role-only table, a new refund or quota rule —
   add it to the pitfalls in both context files _and_ to `CRITICAL_INVARIANTS`
