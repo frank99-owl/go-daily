@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { exportUserData, importUserData, validateImport } from "@/lib/storage/exportData";
 import { ATTEMPTS_STORAGE_KEY, loadAttempts, replaceAttempts } from "@/lib/storage/storage";
-import { getRecoveryKey } from "@/lib/storage/storageIntegrity";
+import { getRecoveryKey, saveWithIntegrity } from "@/lib/storage/storageIntegrity";
 
 function createStorage() {
   return {
@@ -66,6 +66,24 @@ describe("exportData", () => {
     expect(window.localStorage.getItem(getRecoveryKey(ATTEMPTS_STORAGE_KEY))).toContain(
       "legacy-invalid-record",
     );
+  });
+
+  it("keeps attempts saved in another tab just before an import", () => {
+    const first = {
+      puzzleId: "p1",
+      date: "2026-04-21",
+      userMove: null,
+      correct: true,
+      solvedAtMs: 1,
+    };
+    replaceAttempts([first]);
+    expect(loadAttempts()).toEqual([first]);
+    const second = { ...first, solvedAtMs: 2 };
+    saveWithIntegrity(ATTEMPTS_STORAGE_KEY, [first, second]);
+    const third = { ...first, solvedAtMs: 3 };
+    const backup = JSON.stringify({ version: 1, app: "go-daily", data: { attempts: [third] } });
+    expect(importUserData(backup)).toEqual({ ok: true, count: 1, total: 3 });
+    expect(loadAttempts()).toEqual([first, second, third]);
   });
 
   it("omits short-lived proofs from backups and discards them from older imports", () => {

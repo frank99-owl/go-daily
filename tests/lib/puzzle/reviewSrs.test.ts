@@ -42,6 +42,43 @@ function epoch(iso: string): number {
 type SupabaseParam = Parameters<typeof syncAndReadDueSrsItems>[0]["supabase"];
 
 describe("syncAndReadDueSrsItems", () => {
+  it("applies already-synced, ordered attempts once using the profile time zone", async () => {
+    const attempts = query({
+      data: [
+        { puzzle_id: "p1", correct: false, client_solved_at_ms: epoch("2026-04-23T03:00:00Z") },
+        { puzzle_id: "p1", correct: true, client_solved_at_ms: epoch("2026-04-24T03:00:00Z") },
+      ],
+    });
+    const persisted = {
+      puzzle_id: "p1",
+      user_id: "u",
+      ease_factor: 2.28,
+      interval_days: 1,
+      due_date: "2026-04-24",
+      last_reviewed_at: "2026-04-24T03:00:00.000Z",
+    };
+    const write = query({});
+    const from = vi
+      .fn()
+      .mockReturnValueOnce(attempts)
+      .mockReturnValueOnce(query({ data: [] }))
+      .mockReturnValueOnce(write)
+      .mockReturnValueOnce(attempts)
+      .mockReturnValueOnce(query({ data: [persisted] }));
+    const args = {
+      supabase: { from } as unknown as SupabaseParam,
+      userId: "u",
+      summaries: [summary("p1")],
+      timeZone: "America/Los_Angeles",
+      now: new Date("2026-04-24T12:00:00Z"),
+    };
+    const first = await syncAndReadDueSrsItems(args);
+    expect(write.upsert).toHaveBeenCalledWith([persisted], { onConflict: "user_id,puzzle_id" });
+    expect(first).toMatchObject([{ puzzleId: "p1", intervalDays: 1, attemptCount: 2 }]);
+    expect(await syncAndReadDueSrsItems(args)).toEqual(first);
+    expect(from).toHaveBeenCalledTimes(5);
+  });
+
   it("reads both tables through the last page before reconstructing any cards", async () => {
     const attempt = {
       puzzle_id: "p1",

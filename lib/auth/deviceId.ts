@@ -9,41 +9,43 @@
  */
 export const DEVICE_ID_STORAGE_KEY = "go-daily.device-id";
 
-let memoryDeviceId: string | null = null;
+let pending: { id: string; reset: boolean } | null = null;
+
+function persistDeviceId(id: string, reset = false): string {
+  try {
+    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, id);
+    pending = null;
+  } catch {
+    pending = { id, reset };
+  }
+  return id;
+}
 
 export function getOrCreateDeviceId(): string {
   if (typeof window === "undefined") {
     throw new Error("getOrCreateDeviceId() must run in the browser");
   }
 
+  // Only an explicit reset takes precedence over a previously stored id.
+  if (pending?.reset) return persistDeviceId(pending.id, true);
   try {
     const existing = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
-    if (existing && existing.length > 0) return existing;
+    if (existing) {
+      pending = null;
+      return existing;
+    }
   } catch {
-    // Some privacy modes block localStorage. Fall back to a tab-local id so
-    // login/device flows can continue instead of crashing the app shell.
-    if (memoryDeviceId) return memoryDeviceId;
+    // Never overwrite an unreadable id. Check storage again on the next call.
+    pending ??= { id: generateUuid(), reset: false };
+    return pending.id;
   }
 
-  const fresh = generateUuid();
-  try {
-    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, fresh);
-  } catch {
-    memoryDeviceId = fresh;
-  }
-  return fresh;
+  return persistDeviceId(pending?.id ?? generateUuid());
 }
 
 export function resetDeviceId(): string {
   if (typeof window === "undefined") return "";
-  const fresh = generateUuid();
-  memoryDeviceId = fresh;
-  try {
-    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, fresh);
-  } catch {
-    // Keep the in-memory fallback assigned above.
-  }
-  return fresh;
+  return persistDeviceId(generateUuid(), true);
 }
 
 function generateUuid(): string {

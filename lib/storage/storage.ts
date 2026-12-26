@@ -14,8 +14,7 @@ type CreateAttemptRecordInput = {
   revealToken?: string;
 };
 
-let _attemptsCache: { data: AttemptRecord[]; ts: number } | null = null;
-const ATTEMPTS_CACHE_TTL_MS = 1000;
+let attemptsCache: { data: AttemptRecord[]; raw: string | null } | null = null;
 
 // Never overwrite an unreadable history with an empty one. Keep new
 // attempts in memory only until the next full page load.
@@ -29,24 +28,23 @@ export function loadAttempts(): AttemptRecord[] {
   if (typeof window === "undefined") return [];
   if (temporaryAttempts !== null) return temporaryAttempts;
 
-  const now = Date.now();
-  if (_attemptsCache && now - _attemptsCache.ts < ATTEMPTS_CACHE_TTL_MS) {
-    return _attemptsCache.data;
-  }
-
   try {
-    const data = readStoredAttempts();
-    _attemptsCache = { data, ts: now };
+    // Another tab can save during a remote pull, import or reveal refresh.
+    // Cache parsing and checksum work only while the underlying value matches.
+    const raw = window.localStorage.getItem(ATTEMPTS_STORAGE_KEY);
+    if (attemptsCache && attemptsCache.raw === raw) return attemptsCache.data;
+    const data = raw ? readStoredAttempts(raw) : [];
+    attemptsCache = { data, raw };
     return data;
   } catch (err) {
     if (!(err instanceof DOMException)) throw err;
-    temporaryAttempts = _attemptsCache?.data ?? [];
+    temporaryAttempts = attemptsCache?.data ?? [];
     return temporaryAttempts;
   }
 }
 
-function readStoredAttempts(): AttemptRecord[] {
-  const protectedData = loadWithIntegrity<AttemptRecord>(ATTEMPTS_STORAGE_KEY);
+function readStoredAttempts(raw: string): AttemptRecord[] {
+  const protectedData = loadWithIntegrity<AttemptRecord>(ATTEMPTS_STORAGE_KEY, raw);
   if (protectedData !== null) return protectedData;
 
   // Fall back to plain data (migration path for existing users)
@@ -70,7 +68,7 @@ export function replaceAttempts(
     if (requirePersistence) throw new Error("Persistent storage unavailable");
     temporaryAttempts = records;
   }
-  _attemptsCache = null;
+  attemptsCache = null;
 }
 
 /**
@@ -80,8 +78,6 @@ export function replaceAttempts(
  */
 export function saveAttempt(record: AttemptRecord): void {
   if (typeof window === "undefined") return;
-  // Invalidate cache before reading so we get fresh data
-  _attemptsCache = null;
   replaceAttempts([...loadAttempts(), record]);
 }
 
@@ -117,25 +113,14 @@ export function getAttemptsFor(puzzleId: string): AttemptRecord[] {
     .sort((a, b) => b.solvedAtMs - a.solvedAtMs);
 }
 
-// Current streak: consecutive days up to today (inclusive) with at least one
-// correct attempt. Breaks on any gap.
+// A streak survives until the end of today even if today's puzzle is still open.
 export function computeStreak(attempts: AttemptRecord[]): number {
   const correctByDate = new Set(attempts.filter((a) => a.correct).map((a) => a.date));
   let streak = 0;
   const cursor = new Date();
-  // Allow today to be empty without breaking the streak — only count if yesterday and earlier line up.
-  // But a simple rule: start counting from today; stop when we hit a missing day.
-  for (let i = 0; i < 365; i++) {
-    const key = todayLocalKey(cursor);
-    if (correctByDate.has(key)) {
-      streak++;
-    } else if (i === 0) {
-      // Today not yet solved — check from yesterday.
-      cursor.setDate(cursor.getDate() - 1);
-      continue;
-    } else {
-      break;
-    }
+  if (!correctByDate.has(todayLocalKey(cursor))) cursor.setDate(cursor.getDate() - 1);
+  while (correctByDate.delete(todayLocalKey(cursor))) {
+    streak++;
     cursor.setDate(cursor.getDate() - 1);
   }
   return streak;

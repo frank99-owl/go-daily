@@ -38,24 +38,13 @@ export function getRecoveryKey(key: string): string {
 function quarantineCorruptPayload(key: string, raw: string, reason: string): void {
   if (typeof window === "undefined") return;
 
-  try {
-    window.localStorage.setItem(
-      getRecoveryKey(key),
-      JSON.stringify({
-        reason,
-        recoveredAt: Date.now(),
-        raw,
-      }),
-    );
-  } catch {
-    // Best-effort diagnostics only.
-  }
-
-  try {
-    window.localStorage.removeItem(key);
-  } catch {
-    // Best-effort cleanup only.
-  }
+  // Let storage.ts switch to temporary attempts on quota or access errors.
+  // The original must survive if the recovery copy cannot be written.
+  window.localStorage.setItem(
+    getRecoveryKey(key),
+    JSON.stringify({ reason, recoveredAt: Date.now(), raw }),
+  );
+  window.localStorage.removeItem(key);
 
   console.warn(`[storage] Recovered corrupt payload for ${key}: ${reason}`);
 }
@@ -78,10 +67,10 @@ export function saveWithIntegrity<T>(key: string, records: T[]): boolean {
   }
 }
 
-export function loadWithIntegrity<T>(key: string): T[] | null {
+export function loadWithIntegrity<T>(key: string, storedValue?: string): T[] | null {
   if (typeof window === "undefined") return null;
 
-  const raw = window.localStorage.getItem(key);
+  const raw = storedValue ?? window.localStorage.getItem(key);
   if (!raw) return null;
 
   let parsed: IntegrityPayload<T>;

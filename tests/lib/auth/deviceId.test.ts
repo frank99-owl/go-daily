@@ -114,6 +114,50 @@ describe("deviceId", () => {
     expect(store.get(DEVICE_ID_STORAGE_KEY)).toBe(second);
   });
 
+  it("returns to the stored id when a temporary read failure ends", async () => {
+    vi.resetModules();
+    const device = await import("@/lib/auth/deviceId");
+    store.set(DEVICE_ID_STORAGE_KEY, "pre-existing-id");
+    const read = vi.spyOn(window.localStorage, "getItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    const temporary = device.getOrCreateDeviceId();
+    expect(device.getOrCreateDeviceId()).toBe(temporary);
+    expect(store.get(DEVICE_ID_STORAGE_KEY)).toBe("pre-existing-id");
+    read.mockRestore();
+    expect(device.getOrCreateDeviceId()).toBe("pre-existing-id");
+  });
+
+  it("persists the same tab id once quota is available again", async () => {
+    vi.resetModules();
+    const device = await import("@/lib/auth/deviceId");
+    const write = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const first = device.getOrCreateDeviceId();
+    expect(device.getOrCreateDeviceId()).toBe(first);
+    expect(store.has(DEVICE_ID_STORAGE_KEY)).toBe(false);
+    write.mockRestore();
+    expect(device.getOrCreateDeviceId()).toBe(first);
+    expect(store.get(DEVICE_ID_STORAGE_KEY)).toBe(first);
+  });
+
+  it("keeps an explicit reset while writes are blocked and retries it after recovery", async () => {
+    vi.resetModules();
+    const device = await import("@/lib/auth/deviceId");
+    const first = device.getOrCreateDeviceId();
+    const write = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const reset = device.resetDeviceId();
+    expect(reset).not.toBe(first);
+    expect(device.getOrCreateDeviceId()).toBe(reset);
+    expect(store.get(DEVICE_ID_STORAGE_KEY)).toBe(first);
+    write.mockRestore();
+    expect(device.getOrCreateDeviceId()).toBe(reset);
+    expect(store.get(DEVICE_ID_STORAGE_KEY)).toBe(reset);
+  });
+
   it("falls back to an in-memory id when localStorage is blocked", () => {
     Object.defineProperty(window, "localStorage", {
       value: {

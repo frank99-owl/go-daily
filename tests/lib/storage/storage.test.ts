@@ -1,6 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { createAttemptRecord } from "@/lib/storage/storage";
+import { todayLocalKey } from "@/lib/dateUtils";
+import { computeStreak, createAttemptRecord } from "@/lib/storage/storage";
+
+it("counts a multi-year streak once per day and allows today to be unfinished", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date(2025, 0, 2, 12));
+    const solved = Array.from({ length: 401 }, (_, offset) =>
+      createAttemptRecord({
+        puzzleId: "p1",
+        date: todayLocalKey(new Date(2025, 0, 2 - offset)),
+        correct: true,
+        userMove: null,
+      }),
+    );
+    expect(computeStreak(solved)).toBe(401);
+    expect(computeStreak(solved.slice(1))).toBe(400);
+    solved[3].correct = false;
+    expect(computeStreak([...solved, solved[1]])).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe("createAttemptRecord", () => {
   it("defaults the attempt date to the actual local day", () => {

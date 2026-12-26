@@ -9,9 +9,8 @@
  * and offline-to-online transitions. ClientInit calls `flushSyncQueue` when
  * the browser comes back online for a logged-in user.
  */
-import { del, get, set } from "idb-keyval";
+import { get, update } from "idb-keyval";
 
-import { nextSrsCardForAttempt, type SrsCardState } from "@/lib/puzzle/srs";
 import { createClient } from "@/lib/supabase/client";
 import type { AttemptRecord } from "@/types";
 
@@ -38,6 +37,9 @@ const INSERT_BATCH = 500;
 const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 const MAX_RETRIES = 10;
 const FLUSH_DEBOUNCE_MS = 500;
+// When both IndexedDB and a direct upload fail, keep this tab's unsent
+// records by owner. Shared local history cannot establish account ownership.
+const memoryQueues = new Map<string, AttemptRecord[]>();
 
 type AttemptRow = {
   user_id: string;
@@ -81,39 +83,21 @@ function fromRow(row: {
   };
 }
 
-type SrsCardRow = {
-  puzzle_id: string;
-  ease_factor: number | string;
-  interval_days: number | string;
-  due_date: string;
-  last_reviewed_at: string | null;
-};
-
-function fromSrsRow(row: SrsCardRow): SrsCardState {
-  return {
-    easeFactor: Number(row.ease_factor),
-    intervalDays: Number(row.interval_days),
-    dueDate: row.due_date,
-    lastReviewedAt: row.last_reviewed_at,
-  };
+// The original unscoped queue has no proof of ownership. Only an
+// account-specific key can be flushed, even after a sign-out/sign-in.
+function queueKey(userId?: string): string {
+  return userId ? `${SYNC_QUEUE_KEY}:${userId}` : SYNC_QUEUE_KEY;
 }
 
-function browserTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-}
-
-async function readQueue(): Promise<AttemptRecord[]> {
-  try {
-    return (await get<AttemptRecord[]>(SYNC_QUEUE_KEY)) ?? [];
-  } catch {
-    // idb-keyval throws when no IndexedDB is available (e.g. SSR accidents).
-    // Treat as an empty queue — the in-memory flush path still works.
-    return [];
-  }
+// A read followed by a separate set/del loses concurrent work in other tabs.
+// idb-keyval runs the updater inside a single readwrite transaction.
+async function updateQueue(key: string, change: (queue: AttemptRecord[]) => AttemptRecord[]) {
+  let next: AttemptRecord[] = [];
+  await update<AttemptRecord[] | undefined>(key, (current = []) => {
+    next = change(current);
+    return next.length ? next : undefined;
+  });
+  return next;
 }
 
 function dedupeAttempts(records: AttemptRecord[]): AttemptRecord[] {
@@ -128,35 +112,20 @@ function dedupeAttempts(records: AttemptRecord[]): AttemptRecord[] {
   return deduped;
 }
 
-async function writeQueue(queue: AttemptRecord[]): Promise<void> {
-  try {
-    if (queue.length === 0) {
-      await del(SYNC_QUEUE_KEY);
-      return;
-    }
-    await set(SYNC_QUEUE_KEY, queue);
-  } catch {
-    // Same fallback as readQueue — swallow to avoid crashing UI.
-  }
-}
-
 function withoutRevealToken(record: AttemptRecord): AttemptRecord {
   const syncable = { ...record };
   delete syncable.revealToken;
   return syncable;
 }
 
-export async function queueAttempts(records: AttemptRecord[]): Promise<void> {
+/** Legacy callers without a user id can still stage records, but cannot upload them. */
+export async function queueAttempts(records: AttemptRecord[], userId?: string): Promise<void> {
   if (records.length === 0) return;
-  const queue = await readQueue();
-  const merged = dedupeAttempts([...queue, ...records.map(withoutRevealToken)]);
-  if (merged.length > MAX_QUEUE_SIZE) {
-    // Overflow drops the OLDEST unsynced attempts. They already live in
-    // localStorage (saveAttempt writes there first), so no local history is
-    // lost — only the cloud sync of that backlog overflow is sacrificed.
-    merged.splice(0, merged.length - MAX_QUEUE_SIZE);
-  }
-  await writeQueue(merged);
+  const incoming = records.map(withoutRevealToken);
+  // Retain the newest pending records on overflow. The full history is local.
+  await updateQueue(queueKey(userId), (current) =>
+    dedupeAttempts([...current, ...incoming]).slice(-MAX_QUEUE_SIZE),
+  );
 }
 
 function markFailure(failed: boolean): void {
@@ -204,103 +173,112 @@ async function fetchAllRemoteAttempts(
   supabase: ReturnType<typeof createClient>,
   userId: string,
 ): Promise<AttemptRecord[]> {
-  const all: AttemptRecord[] = [];
+  const all = new Map<string, AttemptRecord>();
+  let pageSize = REMOTE_PAGE_SIZE;
+  let from = 0;
   for (let page = 0; page < REMOTE_MAX_PAGES; page++) {
-    const from = page * REMOTE_PAGE_SIZE;
-    const { data, error } = await supabase
+    const { data, error, count } = await supabase
       .from("attempts")
-      .select("puzzle_id, date, user_move_x, user_move_y, correct, client_solved_at_ms")
+      .select(
+        "puzzle_id, date, user_move_x, user_move_y, correct, client_solved_at_ms",
+        from === 0 ? { count: "exact" } : {},
+      )
       .eq("user_id", userId)
       .order("client_solved_at_ms", { ascending: false })
-      .range(from, from + REMOTE_PAGE_SIZE - 1);
+      .order("puzzle_id", { ascending: true })
+      .range(from, from + pageSize - 1);
 
     if (error) {
       throw new Error(`failed to fetch remote attempts: ${error.message}`);
     }
 
     const rows = data ?? [];
-    all.push(...rows.map(fromRow));
-    if (rows.length < REMOTE_PAGE_SIZE) break;
+    if (!rows.length) break;
+    // Use the initial count only to detect a smaller PostgREST cap. An
+    // insert during pagination can make the initial count stale.
+    if (page === 0 && count != null && count > rows.length) pageSize = rows.length;
+    from += rows.length;
+    for (const row of rows) {
+      const record = fromRow(row);
+      all.set(attemptKey(record), record);
+    }
+    if (rows.length < pageSize) break;
   }
-  return all;
+  return Array.from(all.values());
 }
 
 // ---------------------------------------------------------------------------
 // Authed implementation: double-write + persistent retry queue.
 // ---------------------------------------------------------------------------
-function createAuthedSyncStorage(userId: string): SyncStorage {
+function createAuthedSyncStorage(userId: string): SyncStorage & { flush(): Promise<number> } {
   const supabase = createClient();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let flushInFlight: Promise<number> | null = null;
 
-  async function updateSrsCard(record: AttemptRecord): Promise<void> {
+  const key = queueKey(userId);
+
+  function pending(stored: AttemptRecord[]): AttemptRecord[] {
+    const memory = memoryQueues.get(key);
+    return memory ? dedupeAttempts([...stored, ...memory]) : stored;
+  }
+
+  async function upload(batch: AttemptRecord[]): Promise<boolean> {
     try {
-      const { data: existing, error: readError } = await supabase
-        .from("srs_cards")
-        .select("puzzle_id, ease_factor, interval_days, due_date, last_reviewed_at")
-        .eq("user_id", userId)
-        .eq("puzzle_id", record.puzzleId)
-        .maybeSingle();
-
-      if (readError) return;
-
-      const solvedAt = new Date(record.solvedAtMs);
-      if (Number.isNaN(solvedAt.getTime())) return;
-
-      const next = nextSrsCardForAttempt({
-        card: existing ? fromSrsRow(existing as SrsCardRow) : null,
-        correct: record.correct,
-        solvedAt,
-        timeZone: browserTimeZone(),
-      });
-      if (!next) return;
-
-      await supabase.from("srs_cards").upsert(
+      const { error } = await supabase.from("attempts").upsert(
+        batch.map((a) => toRow(userId, a)),
         {
-          user_id: userId,
-          puzzle_id: record.puzzleId,
-          ease_factor: next.easeFactor,
-          interval_days: next.intervalDays,
-          due_date: next.dueDate,
-          last_reviewed_at: next.lastReviewedAt,
+          onConflict: "user_id,puzzle_id,client_solved_at_ms",
+          ignoreDuplicates: true,
         },
-        { onConflict: "user_id,puzzle_id" },
       );
+      return !error;
     } catch {
-      // Best-effort only. The server review page rebuilds SRS state from
-      // synced attempts if this browser-side write is skipped or offline.
+      // Treat a rejected request like a returned network error.
+      return false;
     }
   }
 
   async function pushQueueOnce(): Promise<number> {
-    let queue = await readQueue();
-    if (queue.length === 0) return 0;
-
     let pushed = 0;
-    let attempt = 0;
-
-    while (queue.length > 0 && attempt < MAX_RETRIES) {
-      const batch = queue.slice(0, INSERT_BATCH);
-      const rows = batch.map((a) => toRow(userId, a));
-      const { error } = await supabase.from("attempts").upsert(rows, {
-        onConflict: "user_id,puzzle_id,client_solved_at_ms",
-        ignoreDuplicates: true,
-      });
-
-      if (!error) {
-        queue = queue.slice(batch.length);
-        await writeQueue(queue);
-        pushed += batch.length;
-        attempt = 0;
-        continue;
+    let stored: AttemptRecord[] = [];
+    try {
+      stored = (await get<AttemptRecord[]>(key)) ?? [];
+    } catch {
+      if (!memoryQueues.has(key)) {
+        markFailure(true);
+        return 0;
       }
-
-      attempt += 1;
-      const wait = BACKOFF_MS[Math.min(attempt - 1, BACKOFF_MS.length - 1)];
-      await sleep(wait);
     }
-
-    markFailure(queue.length > 0);
+    try {
+      let queue = pending(stored);
+      if (!queue.length) return 0;
+      let attempt = 0;
+      while (queue.length > 0 && attempt < MAX_RETRIES) {
+        const batch = queue.slice(0, INSERT_BATCH);
+        if (await upload(batch)) {
+          const sent = new Set(batch.map(attemptKey));
+          pushed += batch.length;
+          // New attempts may have arrived while the request was in flight.
+          const unsent = (current: AttemptRecord[]) =>
+            current.filter((a) => !sent.has(attemptKey(a)));
+          const memory = memoryQueues.get(key);
+          if (memory) {
+            const remaining = unsent(memory);
+            if (remaining.length) memoryQueues.set(key, remaining);
+            else memoryQueues.delete(key);
+          }
+          if (stored.length) stored = await updateQueue(key, unsent);
+          queue = pending(stored);
+          attempt = 0;
+        } else if (++attempt < MAX_RETRIES) {
+          await sleep(BACKOFF_MS[Math.min(attempt - 1, BACKOFF_MS.length - 1)]);
+        }
+      }
+      markFailure(queue.length > 0);
+    } catch {
+      // A failed IndexedDB acknowledgement leaves pending data intact.
+      markFailure(true);
+    }
     return pushed;
   }
 
@@ -320,19 +298,26 @@ function createAuthedSyncStorage(userId: string): SyncStorage {
     return flushInFlight;
   }
 
-  async function enqueue(record: AttemptRecord): Promise<void> {
-    await queueAttempts([record]);
-  }
-
   return {
+    flush: runFlush,
     async getAttempts() {
       return loadLocalAttempts();
     },
     async saveAttempt(record) {
       saveLocalAttempt(record);
-      await enqueue(record);
-      scheduleFlush();
-      void updateSrsCard(record);
+      // The review page applies synced attempts once in the profile's time zone.
+      try {
+        await queueAttempts([record], userId);
+        scheduleFlush();
+      } catch {
+        const entry = withoutRevealToken(record);
+        void upload([entry]).then((delivered) => {
+          if (delivered) return;
+          const queued = memoryQueues.get(key) ?? [];
+          memoryQueues.set(key, dedupeAttempts([...queued, entry]).slice(-MAX_QUEUE_SIZE));
+          markFailure(true);
+        });
+      }
     },
     async sync() {
       const pushed = await runFlush();
@@ -363,12 +348,7 @@ export function createSyncStorage(userId: string | null): SyncStorage {
   return userId ? createAuthedSyncStorage(userId) : createAnonSyncStorage();
 }
 
-/**
- * One-shot helper for the service worker / `online` event listener to
- * drain pending attempts without spinning up a full SyncStorage façade.
- */
+/** Online events can fan out to many tabs. Only explicit syncs pull history. */
 export async function flushSyncQueue(userId: string): Promise<number> {
-  const authed = createAuthedSyncStorage(userId);
-  const { pushed } = await authed.sync();
-  return pushed;
+  return userId ? createAuthedSyncStorage(userId).flush() : 0;
 }

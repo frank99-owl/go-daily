@@ -58,4 +58,24 @@ describe("attempts when storage is unavailable", () => {
     expect(importUserData(backup).ok).toBe(false);
     expect(loadAttempts()).toEqual([first, second]);
   });
+
+  it("preserves the original when quota blocks the recovery copy", async () => {
+    const { ATTEMPTS_STORAGE_KEY, isAttemptStorageTemporary, loadAttempts, saveAttempt } =
+      await import("@/lib/storage/storage");
+    const { getRecoveryKey } = await import("@/lib/storage/storageIntegrity");
+    vi.mocked(window.localStorage.getItem).mockReturnValue("truncated{");
+    vi.mocked(window.localStorage.setItem).mockImplementationOnce(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+
+    saveAttempt(first);
+    saveAttempt(second);
+    expect(isAttemptStorageTemporary()).toBe(true);
+    expect(loadAttempts()).toEqual([first, second]);
+    expect(window.localStorage.setItem).toHaveBeenCalledExactlyOnceWith(
+      getRecoveryKey(ATTEMPTS_STORAGE_KEY),
+      expect.stringContaining("truncated{"),
+    );
+    expect(window.localStorage.removeItem).not.toHaveBeenCalled();
+  });
 });

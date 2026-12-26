@@ -1,24 +1,20 @@
 import * as idb from "idb-keyval";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-import { createSyncStorage, SYNC_QUEUE_KEY } from "../../../lib/storage/syncStorage";
+import {
+  createSyncStorage,
+  SYNC_FAILED_STORAGE_KEY,
+  SYNC_QUEUE_KEY,
+} from "../../../lib/storage/syncStorage";
 
-// Mock dependencies
-vi.mock("idb-keyval", () => {
-  let store: Record<string, unknown> = {};
-  return {
-    get: vi.fn(async (key) => store[key]),
-    set: vi.fn(async (key, val) => {
-      store[key] = val;
-    }),
-    del: vi.fn(async (key) => {
-      delete store[key];
-    }),
-    _reset: () => {
-      store = {};
-    },
-  };
-});
+const userQueueKey = `${SYNC_QUEUE_KEY}:user_123`;
+const store = new Map<string, unknown>();
+vi.mock("idb-keyval", () => ({
+  get: vi.fn(async (key) => store.get(key)),
+  update: vi.fn(async (key, change) => {
+    store.set(key, change(store.get(key)));
+  }),
+}));
 
 vi.mock("../../../lib/storage/storage", () => ({
   loadAttempts: vi.fn(() => []),
@@ -32,14 +28,6 @@ const mockSelect = vi.fn();
 vi.mock("../../../lib/supabase/client", () => ({
   createClient: vi.fn(() => ({
     from: vi.fn((table) => {
-      if (table === "srs_cards") {
-        return {
-          select: vi.fn().mockReturnThis(),
-          eq: vi.fn().mockReturnThis(),
-          maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
-          upsert: vi.fn().mockResolvedValue({ error: null }),
-        };
-      }
       if (table === "attempts") {
         return {
           upsert: mockUpsert,
@@ -55,7 +43,7 @@ describe("SyncStorage Queue & Backoff Mechanism", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
-    (idb as typeof idb & { _reset: () => void })._reset();
+    store.clear();
 
     // Default mocks
     mockUpsert.mockResolvedValue({ error: null });
@@ -84,7 +72,7 @@ describe("SyncStorage Queue & Backoff Mechanism", () => {
 
     await storage.saveAttempt(dummyAttempt);
 
-    const queue = await idb.get(SYNC_QUEUE_KEY);
+    const queue = await idb.get(userQueueKey);
     expect(queue).toHaveLength(1);
     expect(queue[0].puzzleId).toBe("p1");
     expect(queue[0]).not.toHaveProperty("revealToken");
@@ -93,7 +81,7 @@ describe("SyncStorage Queue & Backoff Mechanism", () => {
 
     expect(mockUpsert).toHaveBeenCalledTimes(1);
 
-    const queueAfter = await idb.get(SYNC_QUEUE_KEY);
+    const queueAfter = await idb.get(userQueueKey);
     expect(queueAfter).toBeUndefined();
   });
 
@@ -125,8 +113,38 @@ describe("SyncStorage Queue & Backoff Mechanism", () => {
 
     expect(mockUpsert).toHaveBeenCalledTimes(3);
 
-    const queueAfter = await idb.get(SYNC_QUEUE_KEY);
+    const queueAfter = await idb.get(userQueueKey);
     expect(queueAfter).toBeUndefined();
+  });
+
+  it("retries a rejected network request using the original deduplication key", async () => {
+    mockUpsert.mockRejectedValueOnce(new Error("offline"));
+    const storage = createSyncStorage("user_123");
+    await storage.saveAttempt(dummyAttempt);
+    await vi.runAllTimersAsync();
+    expect(mockUpsert).toHaveBeenCalledTimes(2);
+    expect(mockUpsert.mock.calls[1]).toEqual(mockUpsert.mock.calls[0]);
+    expect(mockUpsert.mock.calls[1][1]).toEqual({
+      onConflict: "user_id,puzzle_id,client_solved_at_ms",
+      ignoreDuplicates: true,
+    });
+    expect(await idb.get(userQueueKey)).toBeUndefined();
+  });
+
+  it("keeps pending work and its failure marker if the scheduled IndexedDB read fails", async () => {
+    const storage = createSyncStorage("user_123");
+    await storage.saveAttempt(dummyAttempt);
+    vi.mocked(idb.get).mockRejectedValueOnce(new Error("blocked"));
+    await vi.runAllTimersAsync();
+    expect(mockUpsert).not.toHaveBeenCalled();
+    expect(window.localStorage.setItem).toHaveBeenCalledWith(
+      SYNC_FAILED_STORAGE_KEY,
+      expect.any(String),
+    );
+    expect(window.localStorage.removeItem).not.toHaveBeenCalledWith(SYNC_FAILED_STORAGE_KEY);
+    expect(await idb.get(userQueueKey)).toHaveLength(1);
+    expect((await storage.sync()).pushed).toBe(1);
+    expect(window.localStorage.removeItem).toHaveBeenCalledWith(SYNC_FAILED_STORAGE_KEY);
   });
 
   it("stops retrying after MAX_RETRIES limit", async () => {
@@ -137,18 +155,11 @@ describe("SyncStorage Queue & Backoff Mechanism", () => {
 
     await storage.saveAttempt(dummyAttempt);
 
-    // Keep advancing timers until all retries are exhausted
     await vi.runAllTimersAsync();
-    // In vitest fake timers, runAllTimersAsync handles all chained setTimeout/promises recursively
-
-    // 10 max retries + 1 initial attempt = 10 total executions of the loop block
-    // Wait, the while loop is `while (attempt < MAX_RETRIES)`.
-    // attempt starts at 0. 0 -> 1 -> ... -> 9. That's 10 iterations.
-    // Each iteration calls `upsert`.
     expect(mockUpsert).toHaveBeenCalledTimes(10);
 
     // Queue should retain the unsynced item
-    const queueAfter = await idb.get(SYNC_QUEUE_KEY);
+    const queueAfter = await idb.get(userQueueKey);
     expect(queueAfter).toHaveLength(1);
   });
 });
