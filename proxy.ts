@@ -1,4 +1,4 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse, type NextRequest, type ProxyConfig } from "next/server";
 
 import { normalizeAuthNext } from "@/lib/auth/authRedirect";
 import {
@@ -25,8 +25,8 @@ import type { Locale } from "@/types";
  *      manifest. Page layouts derive locale from the `[locale]` segment
  *      params instead, so they can render statically.
  *
- * Routes excluded from this middleware (see matcher below): /api, /auth,
- * /_next/static, /_next/image, favicon/manifest/sitemap assets.
+ * Public assets and cookie-free localized puzzle pages skip the proxy.
+ * The manifest still needs locale negotiation.
  */
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
@@ -154,12 +154,16 @@ function isExemptPath(pathname: string): boolean {
   return /\.[a-z0-9]+$/i.test(lastSegment);
 }
 
-// Avoid running middleware for static assets and route handlers that manage
-// their own auth. Everything user-facing goes through proxy() for locale +
-// session handling.
-export const config = {
+// The public puzzle library reads the locale from the URL. No cookies means
+// there is no session to refresh. Keep the proxy for any cookie, unprefixed
+// URLs, and all account/login requests. Next requires literal matchers here.
+export const config: ProxyConfig = {
   matcher: [
-    "/((?!_next/static|_next/image|api|auth|email|favicon.ico|opengraph-image|robots.txt|sitemap.xml|twitter-image).*)",
+    "/((?!_next/static|_next/image|api|auth|email|favicon.ico|opengraph-image|robots.txt|sitemap.xml|twitter-image|avatars/|fonts/|hero-bg\\.jpg$|icon(?:-192|-512)?\\.(?:png|svg)$|sw\\.js$|offline\\.html$|(?:en|zh|ja|ko)/puzzles(?:/|$)).*)",
+    {
+      source: "/:locale(en|zh|ja|ko)/puzzles/:path*",
+      has: [{ type: "header", key: "cookie" }],
+    },
   ],
 };
 

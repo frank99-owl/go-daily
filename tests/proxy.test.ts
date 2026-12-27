@@ -5,6 +5,7 @@
  * every user-facing route: locale routing, auth guards, forwarded x-locale,
  * and static/API exemptions.
  */
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { NextRequest, type NextResponse } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -201,9 +202,55 @@ describe("proxy exemptions and matcher", () => {
     expect(supabaseMocks.refreshSupabaseSession).not.toHaveBeenCalled();
   });
 
-  it("keeps the Next matcher aligned with API/auth/static exclusions", () => {
-    expect(config.matcher).toEqual([
-      "/((?!_next/static|_next/image|api|auth|email|favicon.ico|opengraph-image|robots.txt|sitemap.xml|twitter-image).*)",
-    ]);
+  function matches(url: string, cookies?: Record<string, string>) {
+    return unstable_doesMiddlewareMatch({ config, url, cookies });
+  }
+
+  it.each([
+    "/api/health",
+    "/auth/callback",
+    "/email/unsubscribe",
+    "/_next/static/a.js",
+    "/_next/image",
+    "/favicon.ico",
+    "/robots.txt",
+    "/sitemap.xml",
+    "/opengraph-image",
+    "/twitter-image",
+    "/avatars/person.webp",
+    "/fonts/main.woff2",
+    "/hero-bg.jpg",
+    "/icon-192.png",
+    "/icon-512.png",
+    "/icon.svg",
+    "/sw.js",
+    "/offline.html",
+  ])("does not invoke the proxy for %s", (url) => {
+    expect(matches(url, { theme: "light" })).toBe(false);
+  });
+
+  it.each([
+    "/en/puzzles",
+    "/zh/puzzles/p-00419",
+    "/ja/puzzles/tags/tesuji",
+    "/ko/puzzles/difficulty/4",
+  ])("skips only cookie-free library visits to %s", (url) => {
+    expect(matches(url)).toBe(false);
+    expect(matches(url, { theme: "light" })).toBe(true);
+  });
+
+  it.each([
+    "/",
+    "/today",
+    "/puzzles/p-00419",
+    "/de/puzzles",
+    "/en/puzzles-extra",
+    "/ja/account",
+    "/ko/login",
+    "/zh/admin",
+    "/en/today",
+    "/manifest.webmanifest",
+  ])("retains negotiation and session handling for %s", (url) => {
+    expect(matches(url)).toBe(true);
   });
 });

@@ -28,5 +28,7 @@ export function LocalizedLink({
   if (/^(https?:)?\/\//.test(href) || href.startsWith("#") || href.startsWith("mailto:")) {
     return <Link href={href} {...rest} />;
   }
-  return <Link href={localePath(locale, href)} {...rest} />;
+  // Navigation and footer links appear on every puzzle. Rendering them must
+  // not start a separate server request for each destination. Callers may opt in.
+  return <Link href={localePath(locale, href)} prefetch={false} {...rest} />;
 }

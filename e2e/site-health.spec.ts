@@ -1,6 +1,22 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("site health", () => {
+  test("a puzzle does not preload other pages before the visitor navigates", async ({ page }) => {
+    const prefetched: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.headers()["next-router-prefetch"] && /^\/en(?:\/|$)/.test(pathname)) {
+        prefetched.push(pathname);
+      }
+    });
+    await page.goto("/en/puzzles/p-00419");
+    await expect(page.locator("main canvas").first()).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    expect(prefetched).toEqual([]);
+    await page.locator('header a[href="/en/pricing"]').first().click();
+    await expect(page).toHaveURL(/\/en\/pricing$/);
+  });
+
   test("serves robots.txt and sitemap.xml", async ({ request }) => {
     const robots = await request.get("/robots.txt");
     expect(robots.ok()).toBe(true);
