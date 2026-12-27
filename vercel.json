@@ -1,5 +1,19 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "routes": [
+    {
+      "src": "/((?!robots[.]txt$).*)",
+      "methods": ["GET", "HEAD"],
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "^(?:.*[ (;])?(?:[Mm][Ee][Tt][Aa]-(?:[Ww][Ee][Bb][Ii][Nn][Dd][Ee][Xx][Ee][Rr]|[Ee][Xx][Tt][Ee][Rr][Nn][Aa][Ll][Aa][Gg][Ee][Nn][Tt])|[Aa][Hh][Rr][Ee][Ff][Ss][Bb][Oo][Tt])(?:[/ ;)].*)?$"
+        }
+      ],
+      "mitigate": { "action": "deny" }
+    }
+  ],
   "crons": [
     {
       "path": "/api/cron/daily-email",

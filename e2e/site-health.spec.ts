@@ -20,7 +20,12 @@ test.describe("site health", () => {
   test("serves robots.txt and sitemap.xml", async ({ request }) => {
     const robots = await request.get("/robots.txt");
     expect(robots.ok()).toBe(true);
-    expect(await robots.text()).toContain("Sitemap");
+    const policy = await robots.text();
+    expect(policy).toContain(
+      "User-Agent: Meta-WebIndexer\nUser-Agent: Meta-ExternalAgent\nUser-Agent: AhrefsBot\nDisallow: /\n\n",
+    );
+    expect(policy).toContain("User-Agent: *\nAllow: /\n");
+    expect(policy).toContain("Sitemap:");
 
     const sitemap = await request.get("/sitemap.xml");
     expect(sitemap.ok()).toBe(true);
