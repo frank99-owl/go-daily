@@ -8,6 +8,26 @@ import { getDifficultiesForOnboardingLevel, type OnboardingLevel } from "./onboa
 // Puzzles rotate one-per-day, wrapping with modulo once we exhaust the corpus.
 const ROTATION_ANCHOR = "2026-04-18";
 const DAY_MS = 86_400_000;
+type Entry = Pick<Puzzle, "id" | "difficulty">;
+// Three bounded pools, never keyed by viewer or date. A fallback to the
+// full corpus changes the input array and must not reuse the previous pools.
+const levelPools = new WeakMap<readonly Entry[], Map<OnboardingLevel, Entry[]>>();
+
+function selectPool(entries: readonly Entry[], level?: OnboardingLevel): readonly Entry[] {
+  if (!level) return entries;
+  let pools = levelPools.get(entries);
+  if (!pools) {
+    pools = new Map();
+    levelPools.set(entries, pools);
+  }
+  let pool = pools.get(level);
+  if (!pool) {
+    const difficulties = getDifficultiesForOnboardingLevel(level);
+    pool = entries.filter((puzzle) => difficulties.includes(puzzle.difficulty));
+    pools.set(level, pool);
+  }
+  return pool;
+}
 
 function parseYmdUTC(ymd: string): number {
   const [y, m, d] = ymd.split("-").map(Number);
@@ -30,19 +50,14 @@ export async function getPuzzleForDate(
   date: string,
   options: { level?: OnboardingLevel; viewerKey?: string } = {},
 ): Promise<Puzzle> {
-  const { PUZZLES } = await import("@/content/puzzles.server");
+  const { getPuzzleById, getRotationEntries } = await import("@/content/puzzles.server");
+  const entries = getRotationEntries();
 
-  if (PUZZLES.length === 0) {
+  if (entries.length === 0) {
     throw new Error("No puzzles available — did importTsumego.ts run?");
   }
 
-  const pool = options.level
-    ? PUZZLES.filter((puzzle) =>
-        getDifficultiesForOnboardingLevel(options.level as OnboardingLevel).includes(
-          puzzle.difficulty,
-        ),
-      )
-    : PUZZLES;
+  const pool = selectPool(entries, options.level);
 
   if (pool.length === 0) {
     throw new Error(`No puzzles available for daily level "${options.level}".`);
@@ -54,7 +69,9 @@ export async function getPuzzleForDate(
       ? stableHash(`${options.level ?? "all"}:${options.viewerKey ?? "global"}`)
       : 0;
   const idx = (((diffDays + viewerOffset) % pool.length) + pool.length) % pool.length;
-  return pool[idx];
+  const puzzle = getPuzzleById(pool[idx].id);
+  if (!puzzle) throw new Error("Missing daily puzzle");
+  return puzzle;
 }
 
 export { todayLocalKey };

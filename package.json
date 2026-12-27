@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "next dev",
-    "prebuild": "npm run validate:puzzles && npm run validate:messages",
+    "prebuild": "npm run validate:puzzles && npm run validate:messages && tsx scripts/buildPuzzleOffsets.ts",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
