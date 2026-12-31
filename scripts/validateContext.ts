@@ -50,7 +50,7 @@ const CRITICAL_INVARIANTS: { id: string; pattern: RegExp }[] = [
   { id: "server-only import boundary", pattern: /never import server-only modules/i },
   { id: "zod schemas are the source of truth", pattern: /types\/schemas\.ts/ },
   { id: "locale-prefixed routing", pattern: /localePath/ },
-  { id: "RLS on every table", pattern: /\bRLS\b/ },
+  { id: "RLS on every table", pattern: /\bRLS\b[^.\n]*\bevery table\b/i },
   { id: "stripe webhook idempotency", pattern: /stripe_events/ },
   { id: "manual pro grants", pattern: /manual_grants/ },
   { id: "admin gating", pattern: /verifyAdmin/ },
